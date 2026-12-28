@@ -253,8 +253,9 @@ struct Pipeline {
     tracker: Option<Tracker>,
     /// What the tracker last saw, kept for the overlay and `status`.
     tracking: Tracking,
-    /// Why the last gesture could not be acted on, until the next one.
-    gesture_refused: Option<&'static str>,
+    /// Why the last gesture could not be acted on, and when. Shown for a few
+    /// seconds, so the person who made it sees why nothing happened.
+    gesture_refused: Option<(&'static str, Instant)>,
 
     wanted: Wanted,
     source: Option<Box<dyn FrameSource>>,
@@ -734,10 +735,11 @@ impl Pipeline {
                     self.settings.gesture,
                     refused.explain()
                 );
-                self.gesture_refused = Some(match refused {
+                let why = match refused {
                     Refused::NoBackground => "seen, but there is no saved background yet",
                     _ => "seen, but a transition was playing",
-                });
+                };
+                self.gesture_refused = Some((why, Instant::now()));
             }
         }
     }
@@ -896,7 +898,11 @@ impl Pipeline {
             Some(Recording::Failed(reason)) => ("failed", reason),
             Some(Recording::Idle) | None => ("idle", String::new()),
         };
-        let gesture_note = match (&tracker_problem, self.gesture_refused) {
+        let refused = self
+            .gesture_refused
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(6))
+            .map(|(why, _)| why);
+        let gesture_note = match (&tracker_problem, refused) {
             (Some(problem), _) => problem.clone(),
             (None, Some(refused)) => refused.to_string(),
             (None, None) => self.tracking.note.to_string(),
