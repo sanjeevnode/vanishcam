@@ -62,7 +62,10 @@ pub unsafe extern "system" fn DllGetClassObject(
     if unsafe { *class } != GUID::from_u128(CLSID_U128) {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
-    log!("loaded: Windows asked for the VanishCam camera");
+    log!(
+        "loaded: Windows asked for the VanishCam camera (camera part {})",
+        vanishcam_camera_link::VERSION
+    );
     let factory: IClassFactory = ClassFactory.into();
     unsafe { factory.query(iid, object) }
 }

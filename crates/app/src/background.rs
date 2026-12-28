@@ -30,7 +30,10 @@ struct Shared {
 pub fn run() -> anyhow::Result<ExitCode> {
     let listener = ipc::listen()
         .context("could not start listening for commands (is VanishCam already running?)")?;
-    log!("background program {} started", env!("CARGO_PKG_VERSION"));
+    log!(
+        "background program {} started",
+        vanishcam_camera_link::VERSION
+    );
     let started = Instant::now();
     let shared = Arc::new(Shared::default());
 
@@ -54,7 +57,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
         };
         let result = ipc::answer(connection, |request| match request {
             Request::Status => Response::Status(Status {
-                version: env!("CARGO_PKG_VERSION").to_string(),
+                version: vanishcam_camera_link::VERSION.to_string(),
                 pid: std::process::id(),
                 uptime_seconds: started.elapsed().as_secs(),
                 camera_listed: shared.camera_listed.load(Ordering::SeqCst),
