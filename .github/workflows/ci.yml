@@ -69,52 +69,30 @@ jobs:
           path: dist/vanishcam
           if-no-files-found: error
 
-      # From here on the real camera is exercised. A build machine is not a
-      # desktop PC and may have no camera service at all, so a failure here
-      # is reported but does not fail the build.
-      - name: "Camera: doctor before installing"
-        continue-on-error: true
-        run: dist\vanishcam\vanishcam.exe doctor
-      - name: "Camera: install"
-        continue-on-error: true
-        run: dist\vanishcam\vanishcam.exe camera install
-      - name: "Camera: start"
-        continue-on-error: true
-        run: dist\vanishcam\vanishcam.exe start
-      - name: "Camera: what this machine allows"
-        if: always()
+      # From here on the real camera is exercised, the way a person would:
+      # install, start, then open the camera as an app does and check the
+      # picture. A failure here is reported but does not fail the build,
+      # because a build machine is not a desktop PC.
+      - name: "Camera: allow camera access on this machine"
         continue-on-error: true
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Continue"
-          $webcam = "SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"
-          Write-Host "--- camera consent, machine"; reg query "HKLM\$webcam" /s 2>&1 | Select-Object -First 25
-          Write-Host "--- camera consent, user"; reg query "HKCU\$webcam" /s 2>&1 | Select-Object -First 25
-          Write-Host "--- camera policy"; reg query "HKLM\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy" 2>&1 | Select-Object -First 10
-          Write-Host "--- services"
-          foreach ($s in "FrameServer", "FrameServerMonitor") { sc.exe qc $s | Select-String "START_TYPE|SERVICE_START_NAME|BINARY_PATH|FAILED"; sc.exe query $s | Select-String "STATE|FAILED" }
-          Write-Host "--- files"
-          icacls "C:\Program Files\VanishCam" 2>&1 | Select-Object -First 12
-          icacls "C:\ProgramData\VanishCam\logs" 2>&1 | Select-Object -First 12
-          Write-Host "--- event logs that mention cameras"
-          Get-WinEvent -ListLog *FrameServer*, *Camera*, *MediaFoundation* -ErrorAction SilentlyContinue | Format-Table LogName, RecordCount, IsEnabled -AutoSize
-          foreach ($log in (Get-WinEvent -ListLog *FrameServer*, *Camera* -ErrorAction SilentlyContinue | Where-Object RecordCount -gt 0)) {
-            Write-Host "--- $($log.LogName)"
-            Get-WinEvent -LogName $log.LogName -MaxEvents 25 -ErrorAction SilentlyContinue | ForEach-Object { "$($_.TimeCreated.ToString('HH:mm:ss')) $($_.Id) $($_.LevelDisplayName) $($_.Message -replace '\s+', ' ')" } | Select-Object -First 25
-          }
-      - name: "Camera: allow camera access and try again"
-        if: always()
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
+          # Build machines have camera access switched off for the user.
+          # On a PC this is Settings, Privacy & security, Camera.
           $webcam = "SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"
           foreach ($key in "HKLM:\$webcam", "HKCU:\$webcam", "HKCU:\$webcam\NonPackaged") {
             try { New-Item -Path $key -Force -ErrorAction Stop | Out-Null; Set-ItemProperty -Path $key -Name Value -Value Allow -ErrorAction Stop; Write-Host "allowed  $key" }
             catch { Write-Host "could not set $key : $($_.Exception.Message)" }
           }
-          dist\vanishcam\vanishcam.exe start
-          Write-Host "start exit code: $LASTEXITCODE"
+      - name: "Camera: install"
+        continue-on-error: true
+        run: dist\vanishcam\vanishcam.exe camera install
+      - name: "Camera: doctor"
+        continue-on-error: true
+        run: dist\vanishcam\vanishcam.exe doctor
+      - name: "Camera: start"
+        continue-on-error: true
+        run: dist\vanishcam\vanishcam.exe start
       - name: "Camera: self-test"
         id: selftest
         continue-on-error: true

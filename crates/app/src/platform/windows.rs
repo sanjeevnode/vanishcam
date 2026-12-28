@@ -51,7 +51,7 @@ fn explain(step: &str, error: windows::core::Error) -> anyhow::Error {
     let code = error.code();
     if code == E_ACCESSDENIED {
         anyhow!(
-            "Windows refused while {step} (access denied). Either camera access is switched off in Windows Settings (Privacy & security, Camera, including \"Let desktop apps access your camera\"), or the Windows camera service cannot read the camera part; `vanishcam camera install` puts it where it can. [{code:?}]"
+            "Windows refused while {step} (access denied). Either camera access is switched off in {CAMERA_SETTINGS} (both \"Camera access\" and \"Let desktop apps access your camera\" must be on), or the Windows camera service cannot read the camera part; `vanishcam camera install` puts it where it can. [{code:?}]"
         )
     } else if code == REGDB_E_CLASSNOTREG {
         anyhow!("the camera part is not registered ({step}). Run `vanishcam camera install`. [{code:?}]")
@@ -168,6 +168,51 @@ fn windows_build() -> Option<u32> {
         .ok()
 }
 
+/// Reads one of Windows' camera privacy switches for this user.
+/// `sub_key` is "" for "Camera access" as a whole, or "\\NonPackaged" for
+/// "Let desktop apps access your camera". `None` means the switch is not set.
+fn camera_consent(sub_key: &str) -> Option<String> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    let key = HSTRING::from(format!(
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\webcam{sub_key}"
+    ));
+    let mut buffer = [0u16; 32];
+    let mut bytes = (buffer.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &key,
+            w!("Value"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let length = (bytes as usize / 2).min(buffer.len());
+    Some(
+        String::from_utf16_lossy(&buffer[..length])
+            .trim_end_matches('\0')
+            .to_string(),
+    )
+}
+
+/// The name of the camera privacy switch that is off, if one is.
+fn camera_access_switched_off() -> Option<&'static str> {
+    if camera_consent("").as_deref() == Some("Deny") {
+        return Some("Camera access");
+    }
+    if camera_consent("\\NonPackaged").as_deref() == Some("Deny") {
+        return Some("Let desktop apps access your camera");
+    }
+    None
+}
+
+const CAMERA_SETTINGS: &str = "Windows Settings, Privacy & security, Camera";
+
 fn installed_dll() -> std::path::PathBuf {
     paths::installed_camera_dir().join(CAMERA_DLL)
 }
@@ -186,10 +231,17 @@ pub fn ready_to_start() -> anyhow::Result<()> {
         }
     }
     match registration::registered_path() {
-        Some(path) if Path::new(&path).exists() => Ok(()),
+        Some(path) if Path::new(&path).exists() => {}
         Some(path) => bail!("the VanishCam camera is registered at {path}, but that file is gone. Run `vanishcam camera install`."),
-        None => bail!("the VanishCam camera is not registered yet. Run `vanishcam camera install` first; it asks for administrator permission once."),
+        None => bail!(
+            "the VanishCam camera is not registered yet. Run `vanishcam camera install` first; it asks for administrator permission once."
+        ),
     }
+    // Windows refuses to create a camera for a user whose camera access is off.
+    if let Some(switch) = camera_access_switched_off() {
+        bail!("\"{switch}\" is switched off for you in {CAMERA_SETTINGS}. Switch it on, then run `vanishcam start` again.");
+    }
+    Ok(())
 }
 
 pub fn spawn_background() -> anyhow::Result<()> {
@@ -480,8 +532,15 @@ unsafe fn friendly_name(device: &IMFActivate) -> String {
     name
 }
 
-/// Opens the camera named "VanishCam" exactly as an app would, through
-/// Windows' camera service, and reads frames from it.
+/// Windows lists a virtual camera under its name plus a note of its own, as
+/// in "VanishCam (Windows Virtual Camera)". The note is Windows' wording and
+/// may be translated, so only the start of the name is compared.
+fn is_our_camera(listed: &str) -> bool {
+    listed == CAMERA_NAME || listed.starts_with(&format!("{CAMERA_NAME} ("))
+}
+
+/// Opens the VanishCam camera exactly as an app would, through Windows'
+/// camera service, and reads frames from it.
 unsafe fn read_camera(wanted: u32) -> anyhow::Result<Reading> {
     unsafe {
         let mut attributes = None;
@@ -502,7 +561,7 @@ unsafe fn read_camera(wanted: u32) -> anyhow::Result<Reading> {
             for slot in core::slice::from_raw_parts_mut(list, count as usize) {
                 if let Some(device) = slot.take() {
                     let name = friendly_name(&device);
-                    if name == CAMERA_NAME && ours.is_none() {
+                    if is_our_camera(&name) && ours.is_none() {
                         ours = Some(device);
                     }
                     cameras.push(name);
@@ -511,7 +570,7 @@ unsafe fn read_camera(wanted: u32) -> anyhow::Result<Reading> {
             CoTaskMemFree(Some(list as *const _));
         }
         let Some(device) = ours else {
-            bail!("Windows does not list a camera named \"{CAMERA_NAME}\". It lists: {cameras:?}");
+            bail!("Windows does not list a camera whose name starts with \"{CAMERA_NAME}\". It lists: {cameras:?}");
         };
 
         let source: IMFMediaSource = device
@@ -576,7 +635,7 @@ unsafe fn read_camera(wanted: u32) -> anyhow::Result<Reading> {
 
 pub fn selftest() -> anyhow::Result<ExitCode> {
     const WANTED: u32 = 60;
-    println!("Opening the \"{CAMERA_NAME}\" camera the way an app would...");
+    println!("Opening the {CAMERA_NAME} camera the way an app would...");
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let result = unsafe {
@@ -707,6 +766,15 @@ pub fn doctor() -> anyhow::Result<ExitCode> {
             String::new(),
             String::from("the camera is not registered. Run `vanishcam camera install`."),
         ),
+    }
+
+    match camera_access_switched_off() {
+        Some(switch) => check(
+            false,
+            String::new(),
+            format!("\"{switch}\" is switched off for you in {CAMERA_SETTINGS}. Windows will refuse to create the camera until it is on."),
+        ),
+        None => check(true, String::from("camera access is allowed in Windows Settings"), String::new()),
     }
 
     let service = Command::new("sc.exe")

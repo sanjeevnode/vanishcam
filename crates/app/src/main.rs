@@ -125,7 +125,11 @@ fn start() -> anyhow::Result<ExitCode> {
     println!("VanishCam is running.");
     if cfg!(windows) {
         println!(
-            "Choose the camera \"{}\" in your app. For now it shows a test card.",
+            "In your app, choose the camera whose name starts with \"{}\".",
+            vanishcam_camera_link::CAMERA_NAME
+        );
+        println!(
+            "Windows lists it as \"{} (Windows Virtual Camera)\". For now it shows a test card.",
             vanishcam_camera_link::CAMERA_NAME
         );
     } else {
