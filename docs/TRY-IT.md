@@ -28,7 +28,9 @@ Try it
 
   .\vanishcam start             the camera now appears in camera lists
   .\vanishcam selftest          opens the camera the way an app would and
-                                checks the picture; it should say PASSED
+                                checks the picture; it should say PASSED.
+                                Run it while no app is using the camera:
+                                Windows lets one app at a time read a camera
   .\vanishcam status
 
 The first start adds the camera to Windows, and Windows asks for

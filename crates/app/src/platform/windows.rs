@@ -736,8 +736,27 @@ unsafe fn read_camera(wanted: u32, format: Format) -> anyhow::Result<Reading> {
     }
 }
 
-/// Reads the camera in one format and prints what came back. True on a pass.
-fn selftest_in(format: Format) -> bool {
+/// How one round of the self-test went.
+#[derive(PartialEq)]
+enum Outcome {
+    Passed,
+    Failed,
+    /// Another app has the camera open, so it could not be read at all.
+    InUse,
+}
+
+/// True when the error is Windows saying the camera is already in use.
+/// Windows words it oddly: "Hardware MFT failed to start streaming due to
+/// lack of hardware resources".
+fn is_camera_in_use(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<windows::core::Error>())
+        .any(|cause| cause.code() == MF_E_HW_MFT_FAILED_START_STREAMING)
+}
+
+/// Reads the camera in one format and prints what came back.
+fn selftest_in(format: Format) -> Outcome {
     const WANTED: u32 = 60;
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -764,13 +783,17 @@ fn selftest_in(format: Format) -> bool {
 
     let reading = match receiver.recv_timeout(Duration::from_secs(30)) {
         Ok(Ok(reading)) => reading,
+        Ok(Err(error)) if is_camera_in_use(&error) => {
+            println!("  Another app is using the camera, so the self-test cannot open it.");
+            return Outcome::InUse;
+        }
         Ok(Err(error)) => {
             println!("  FAILED: {error:#}");
-            return false;
+            return Outcome::Failed;
         }
         Err(_) => {
             println!("  FAILED: the camera opened but gave no answer within 30 seconds.");
-            return false;
+            return Outcome::Failed;
         }
     };
 
@@ -805,7 +828,7 @@ fn selftest_in(format: Format) -> bool {
     let mostly_test_card = reading.test_cards * 10 >= reading.frames * 7;
     if enough_frames && mostly_test_card && moving >= 5 {
         println!("  PASSED");
-        return true;
+        return Outcome::Passed;
     }
     if !enough_frames {
         println!("  FAILED: the camera gave too few frames.");
@@ -816,7 +839,7 @@ fn selftest_in(format: Format) -> bool {
     } else {
         println!("  FAILED: the picture arrives only some of the time, or does not move.");
     }
-    false
+    Outcome::Failed
 }
 
 pub fn selftest() -> anyhow::Result<ExitCode> {
@@ -826,7 +849,16 @@ pub fn selftest() -> anyhow::Result<ExitCode> {
             "Opening the {CAMERA_NAME} camera the way an app would, asking for {}...",
             format.name()
         );
-        passed &= selftest_in(format);
+        match selftest_in(format) {
+            Outcome::Passed => {}
+            Outcome::Failed => passed = false,
+            Outcome::InUse => {
+                println!("NOT TESTED: the {CAMERA_NAME} camera is in use by another app, such as a call in your browser.");
+                println!("Windows lets one app at a time read a camera. If that app shows VanishCam's picture, the camera is working.");
+                println!("To run this test, switch the camera off in that app or close it, then run `vanishcam selftest` again.");
+                return Ok(ExitCode::from(4));
+            }
+        }
         // Give the camera a moment to settle between readers.
         std::thread::sleep(Duration::from_millis(500));
     }

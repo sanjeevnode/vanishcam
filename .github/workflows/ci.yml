@@ -158,6 +158,23 @@ jobs:
           }
           Write-Host "DIRECTSHOW: listed and delivering frames"
 
+      # Windows lets one app at a time read a camera. While ffmpeg holds it,
+      # the self-test must say so plainly instead of reporting a failure.
+      - name: "Camera: a second app while the first is reading"
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $listed = ffmpeg -hide_banner -f dshow -list_devices true -i dummy 2>&1 | Out-String
+          $name = [regex]::Match($listed, '"(VanishCam[^"]*)"').Groups[1].Value
+          if (-not $name) { Write-Host "ffmpeg does not list VanishCam; skipping"; exit 0 }
+          $holder = Start-Process ffmpeg -ArgumentList "-hide_banner -loglevel error -f dshow -i `"video=$name`" -t 12 -f null -" -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 4
+          dist\vanishcam\vanishcam.exe selftest
+          $code = $LASTEXITCODE
+          Write-Host "self-test exit code while another app reads: $code (4 means it said the camera is in use; 0 means both could read)"
+          $holder | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
+          if ($code -ne 4 -and $code -ne 0) { exit 1 }
+
       # A second round proves the camera can go and come back, and that
       # setting it up by hand when it is already there changes nothing.
       - name: "Camera: stop, install by hand, start again, self-test again"
