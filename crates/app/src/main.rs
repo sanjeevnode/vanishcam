@@ -5,12 +5,14 @@
 //! one request, prints the answer and exits.
 
 mod background;
+mod dashboard;
 mod ipc;
 mod logfile;
 mod paths;
 mod pipeline;
 mod platform;
 mod settings;
+mod shortcut;
 mod source;
 
 use std::path::PathBuf;
@@ -33,7 +35,11 @@ struct Cli {
 enum Command {
     /// Start VanishCam. The first time, it also adds the camera to Windows,
     /// which asks for administrator permission once
-    Start,
+    Start {
+        /// How Windows starts VanishCam at sign-in: no window, no questions
+        #[arg(long, hide = true)]
+        hidden: bool,
+    },
     /// Stop the background program. "VanishCam" goes from camera lists
     Stop,
     /// Show what VanishCam is doing right now
@@ -69,6 +75,22 @@ enum Command {
         /// How long to record for
         #[arg(long, default_value_t = 10.0)]
         seconds: f32,
+    },
+    /// The overview page in your browser: the preview, the status and the
+    /// gesture picker. Off unless you switch it on
+    Dashboard {
+        #[command(subcommand)]
+        action: DashboardAction,
+    },
+    /// The icon by the clock, with a small menu. Off unless you switch it on
+    Tray {
+        #[command(subcommand)]
+        switch: Switch,
+    },
+    /// Start VanishCam when you sign in to Windows. Off unless you switch it on
+    Autostart {
+        #[command(subcommand)]
+        switch: Switch,
     },
     /// List the webcams VanishCam can use
     Webcams,
@@ -110,6 +132,9 @@ enum Command {
     /// Read the VanishCam camera with the code that reads webcams
     #[command(name = "__webcamtest", hide = true)]
     WebcamTest,
+    /// Press a keyboard shortcut, to check that it is acted on
+    #[command(name = "__presskeys", hide = true)]
+    PressKeys { shortcut: String },
 }
 
 #[derive(Subcommand)]
@@ -136,6 +161,16 @@ enum GestureAction {
     Off,
 }
 
+#[derive(Subcommand)]
+enum DashboardAction {
+    /// Switch the dashboard on and print its link
+    On,
+    /// Switch it off
+    Off,
+    /// Open it in your browser
+    Open,
+}
+
 #[derive(Subcommand, Clone, Copy)]
 enum Switch {
     On,
@@ -155,7 +190,7 @@ enum CameraAction {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Start => start(),
+        Command::Start { hidden } => start(hidden),
         Command::Stop => stop(),
         Command::Status => status(),
         Command::Disappear => ask(Request::Trigger(String::from("disappear"))),
@@ -185,6 +220,21 @@ fn main() -> ExitCode {
             switch: Switch::Off,
         } => set("overlay", "off"),
         Command::Record { file, seconds } => record(&file, seconds),
+        Command::Dashboard {
+            action: DashboardAction::On,
+        } => dashboard_on(),
+        Command::Dashboard {
+            action: DashboardAction::Off,
+        } => set("dashboard", "off"),
+        Command::Dashboard {
+            action: DashboardAction::Open,
+        } => dashboard_open(),
+        Command::Tray { switch: Switch::On } => set("tray", "on"),
+        Command::Tray {
+            switch: Switch::Off,
+        } => set("tray", "off"),
+        Command::Autostart { switch } => autostart(matches!(switch, Switch::On)),
+        Command::PressKeys { shortcut } => press_keys(&shortcut),
         Command::Webcams => webcams(),
         Command::Webcam { which } => choose_webcam(&which),
         Command::Get { name } => get(name.as_deref()),
@@ -240,12 +290,24 @@ fn ask(request: Request) -> anyhow::Result<ExitCode> {
     }
 }
 
-fn start() -> anyhow::Result<ExitCode> {
+fn start(hidden: bool) -> anyhow::Result<ExitCode> {
+    if hidden {
+        // Started by Windows at sign-in. There is no terminal to talk to:
+        // get the window out of the way, start, and leave the rest to the log.
+        platform::hide_console();
+        if ipc::status()?.is_none() {
+            match platform::ready_to_start(true) {
+                Ok(()) => platform::spawn_background()?,
+                Err(error) => logfile::write(format_args!("not started at sign-in: {error:#}")),
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     if ipc::status()?.is_some() {
         println!("VanishCam is already running.");
         return Ok(ExitCode::SUCCESS);
     }
-    platform::ready_to_start()?;
+    platform::ready_to_start(false)?;
     platform::spawn_background()?;
 
     // Wait for the background program to answer, then see how the camera went.
@@ -392,6 +454,22 @@ fn print_status(status: &Status) {
     }
     if status.recording == "running" {
         println!("  Recording     {} s left", status.recording_note);
+    }
+    match (&status.dashboard_port, &status.dashboard_problem) {
+        (Some(port), _) => {
+            println!("  Dashboard     on, at port {port}. `vanishcam dashboard open` shows it")
+        }
+        (None, Some(problem)) => println!("  Dashboard     not on: {problem}"),
+        (None, None) => {}
+    }
+    if status.tray {
+        println!("  Tray icon     showing");
+    }
+    if let Some(shortcut) = &status.shortcut {
+        println!("  Shortcut      {shortcut} hides you and brings you back");
+    }
+    if let Some(problem) = &status.desk_problem {
+        println!("  Desktop       {problem}");
     }
     if status.fps > 0.0 {
         println!(
@@ -565,6 +643,83 @@ fn record(file: &std::path::Path, seconds: f32) -> anyhow::Result<ExitCode> {
     }
 }
 
+/// The dashboard's link, from the running background program.
+fn dashboard_link() -> anyhow::Result<Result<String, String>> {
+    Ok(match ipc::send(&Request::DashboardLink)? {
+        Some(Response::Done(link)) => Ok(link),
+        Some(Response::Error(problem)) => Err(problem),
+        Some(other) => anyhow::bail!("unexpected answer from the background program: {other:?}"),
+        None => Err(String::from(NOT_RUNNING)),
+    })
+}
+
+fn dashboard_on() -> anyhow::Result<ExitCode> {
+    let mut settings = Settings::load()?;
+    settings.set("dashboard", "on")?;
+    settings.save()?;
+    if ipc::status()?.is_none() {
+        println!("The dashboard will be on when VanishCam starts. `vanishcam dashboard open` then shows it.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    settings_changed()?;
+    match dashboard_link()? {
+        Ok(link) => {
+            println!("The dashboard is on. Only this PC can open it, and only with this link:");
+            println!("  {link}");
+            println!("`vanishcam dashboard open` opens it in your browser. While its preview shows, the webcam is on.");
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(problem) => {
+            eprintln!("vanishcam: {problem}");
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+fn dashboard_open() -> anyhow::Result<ExitCode> {
+    match dashboard_link()? {
+        Ok(link) => {
+            println!("{link}");
+            if let Err(error) = platform::open_in_browser(&link) {
+                println!(
+                    "The browser could not be opened ({error:#}). Open the link above yourself."
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(problem) if problem == NOT_RUNNING => {
+            println!("{NOT_RUNNING}");
+            Ok(ExitCode::from(EXIT_NOT_RUNNING))
+        }
+        Err(problem) => {
+            eprintln!("vanishcam: {problem}");
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+fn press_keys(shortcut: &str) -> anyhow::Result<ExitCode> {
+    let shortcut =
+        shortcut::Shortcut::parse(shortcut).map_err(|problem| anyhow::anyhow!(problem))?;
+    platform::press_shortcut(&shortcut)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn autostart(on: bool) -> anyhow::Result<ExitCode> {
+    platform::autostart(on)?;
+    if on {
+        println!("VanishCam will start when you sign in to Windows.");
+        println!(
+            "It starts this copy: {}",
+            std::env::current_exe()?.display()
+        );
+        println!("If you move this folder, run `vanishcam autostart on` again from the new place.");
+    } else {
+        println!("VanishCam will not start when you sign in.");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn webcams() -> anyhow::Result<ExitCode> {
     let found = platform::webcams()?;
     if found.is_empty() {
@@ -666,7 +821,10 @@ fn set(name: &str, value: &str) -> anyhow::Result<ExitCode> {
     current.set(name, value)?;
     current.save()?;
     settings_changed()?;
-    println!("{name} is now {}.", current.get(name).unwrap_or_default());
+    match current.get(name).unwrap_or_default().as_str() {
+        "" => println!("{name} is now not set."),
+        value => println!("{name} is now {value}."),
+    }
     Ok(ExitCode::SUCCESS)
 }
 

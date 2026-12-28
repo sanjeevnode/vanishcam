@@ -37,6 +37,8 @@ pub enum Request {
         path: String,
         seconds: f32,
     },
+    /// The dashboard's link, if the dashboard is on.
+    DashboardLink,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -90,6 +92,8 @@ pub struct Status {
     pub gestures_on: bool,
     /// Why the gesture has not counted, or what is wanted next.
     pub gesture_note: String,
+    /// How far along the gesture is, 0 to 1.
+    pub gesture_progress: f32,
     /// Hands in the picture right now.
     pub hands: u32,
     /// Frames of tracking a second.
@@ -99,6 +103,16 @@ pub struct Status {
     pub recording: String,
     /// Seconds left while running; the file when done; the reason when failed.
     pub recording_note: String,
+    /// The port the dashboard answers on, when it is on.
+    pub dashboard_port: Option<u16>,
+    /// Why the dashboard is not on although it was asked for.
+    pub dashboard_problem: Option<String>,
+    /// True while the icon by the clock is showing.
+    pub tray: bool,
+    /// The keyboard shortcut in force, if there is one.
+    pub shortcut: Option<String>,
+    /// Why the icon or the shortcut is not as asked.
+    pub desk_problem: Option<String>,
 }
 
 /// One socket per user, so two people signed in at one PC don't collide.

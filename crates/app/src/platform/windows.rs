@@ -39,8 +39,104 @@ use crate::ipc::{self, Request, Response, Status};
 use crate::paths;
 use crate::source::FrameSource;
 
+#[path = "desk.rs"]
+mod desk;
 #[path = "webcam.rs"]
 mod webcam;
+
+pub use desk::{Desk, Wanted as DeskWanted};
+
+/// Presses a shortcut's keys, to check that the shortcut works.
+pub fn press_shortcut(shortcut: &crate::shortcut::Shortcut) -> anyhow::Result<()> {
+    desk::press(shortcut)
+}
+
+/// Hides the console window Windows opened for this program, as it does
+/// when it starts VanishCam at sign-in: a window that would only flash.
+///
+/// A window shared with anything else is left alone. Typed into a terminal,
+/// the same command must not make the terminal disappear.
+pub fn hide_console() {
+    use windows::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+    unsafe {
+        let mut attached = [0u32; 4];
+        if GetConsoleProcessList(&mut attached) != 1 {
+            return;
+        }
+        let console = GetConsoleWindow();
+        if !console.is_invalid() {
+            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(console, SW_HIDE);
+        }
+    }
+}
+
+// ------------------------------------------------------------ start at sign-in
+
+/// Where Windows keeps what to start when this user signs in.
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE: PCWSTR = w!("VanishCam");
+
+/// The command Windows runs at sign-in, if VanishCam is set to start then.
+pub fn autostart_command() -> Option<String> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    let mut buffer = [0u16; 1024];
+    let mut bytes = (buffer.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN_KEY,
+            RUN_VALUE,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let length = (bytes as usize / 2).min(buffer.len());
+    Some(
+        String::from_utf16_lossy(&buffer[..length])
+            .trim_end_matches('\0')
+            .to_string(),
+    )
+}
+
+/// Sets or clears starting at sign-in, for this user only.
+pub fn autostart(on: bool) -> anyhow::Result<()> {
+    use windows::Win32::System::Registry::{
+        RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+    };
+    if on {
+        let exe = std::env::current_exe()?;
+        let command: Vec<u16> = format!("\"{}\" start --hidden", exe.display())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let status = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                RUN_KEY,
+                RUN_VALUE,
+                REG_SZ.0,
+                Some(command.as_ptr().cast()),
+                (command.len() * 2) as u32,
+            )
+        };
+        status
+            .ok()
+            .context("Windows did not accept the sign-in entry")?;
+    } else {
+        let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE) };
+        if status.is_err() && status != ERROR_FILE_NOT_FOUND {
+            status
+                .ok()
+                .context("Windows did not remove the sign-in entry")?;
+        }
+    }
+    Ok(())
+}
 
 /// Opens the webcam called `name`, or the first one found if that is empty.
 pub fn open_webcam(name: &str) -> anyhow::Result<Box<dyn FrameSource>> {
@@ -50,6 +146,33 @@ pub fn open_webcam(name: &str) -> anyhow::Result<Box<dyn FrameSource>> {
 /// The names of the webcams, in Windows' order.
 pub fn webcams() -> anyhow::Result<Vec<String>> {
     webcam::list()
+}
+
+/// Opens a link in the default browser, unless `VANISHCAM_NO_BROWSER` is
+/// set, as it is in tests.
+pub fn open_in_browser(link: &str) -> anyhow::Result<()> {
+    if std::env::var_os("VANISHCAM_NO_BROWSER").is_some() {
+        return Ok(());
+    }
+    // The link is handed to Windows as it is, not through a command line,
+    // so nothing in it can be taken for a command.
+    let (link, verb) = (HSTRING::from(link), w!("open"));
+    let result = unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            verb,
+            &link,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        )
+    };
+    // By Windows' own rule, anything above 32 means it worked.
+    if result.0 as usize > 32 {
+        Ok(())
+    } else {
+        bail!("Windows could not open the link")
+    }
 }
 
 /// The first Windows build with `MFCreateVirtualCamera`: Windows 11.
@@ -274,7 +397,10 @@ fn camera_setup() -> CameraSetup {
 /// Windows only accepts a camera that is registered for the whole machine,
 /// which takes administrator rights. So the first start, and the first start
 /// after an update, asks for them once. Every other start does not.
-pub fn ready_to_start() -> anyhow::Result<()> {
+/// Makes sure the camera can be created. `hidden` is how Windows starts
+/// VanishCam at sign-in: nobody is there to answer a prompt, so nothing is
+/// asked and nothing is printed.
+pub fn ready_to_start(hidden: bool) -> anyhow::Result<()> {
     if let Some(build) = windows_build() {
         if build < FIRST_SUPPORTED_BUILD {
             bail!("VanishCam needs Windows 11. This is Windows build {build}; the camera feature arrived in build {FIRST_SUPPORTED_BUILD}.");
@@ -299,6 +425,11 @@ pub fn ready_to_start() -> anyhow::Result<()> {
         bail!(
             "{} should be next to vanishcam.exe but is missing. Unzip the whole download.",
             CAMERA_DLL
+        );
+    }
+    if hidden {
+        bail!(
+            "the camera is not set up for this version. Run `vanishcam start` once in a terminal."
         );
     }
     println!("{reason}");
@@ -1370,6 +1501,19 @@ pub fn doctor() -> anyhow::Result<ExitCode> {
         String::from("Windows camera service is present"),
         String::from("the Windows camera service (FrameServer) was not found. Cameras cannot work on this PC."),
     );
+
+    // Starting at sign-in names one copy of the program. Say so if that is
+    // no longer this one.
+    if let Some(command) = autostart_command() {
+        let here = std::env::current_exe()
+            .map(|exe| exe.display().to_string())
+            .unwrap_or_default();
+        if command.to_lowercase().contains(&here.to_lowercase()) {
+            println!("  ok       starts when you sign in to Windows");
+        } else {
+            println!("  note     set to start at sign-in, but from another place: {command}. `vanishcam autostart on` points it here.");
+        }
+    }
 
     match ipc::send(&Request::Status) {
         Ok(Some(Response::Status(status))) => {

@@ -153,6 +153,83 @@ jobs:
           if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1) { exit 1 }
           exit 0
 
+      - name: "Dashboard: on, its page and status asked for, the preview read, off"
+        shell: pwsh
+        run: |
+          $out = dist\vanishcam\vanishcam.exe dashboard on | Out-String
+          Write-Host $out
+          $link = [regex]::Match($out, 'http://127\.0\.0\.1:\d+/\?t=[0-9a-f]+').Value
+          if (-not $link) { Write-Host "DASHBOARD: no link was printed"; exit 1 }
+          $token = $link.Split('=')[-1]
+          $page = Invoke-WebRequest -Uri "http://127.0.0.1:48226/" -UseBasicParsing
+          if ($page.StatusCode -ne 200 -or $page.Content -notmatch '<title>VanishCam</title>') { Write-Host "DASHBOARD: the page did not come"; exit 1 }
+          try {
+            Invoke-WebRequest -Uri "http://127.0.0.1:48226/api/status" -UseBasicParsing | Out-Null
+            Write-Host "DASHBOARD: the status was given without the token"; exit 1
+          } catch { Write-Host "without the token: refused, as it should be" }
+          $status = Invoke-RestMethod -Uri "http://127.0.0.1:48226/api/status?t=$token"
+          Write-Host "you: $($status.status.visibility); gesture: $($status.status.gesture); gestures listed: $($status.gestures.Count)"
+          if ($status.gestures.Count -ne 5) { exit 1 }
+          # The preview, with the photo standing in for the webcam.
+          dist\vanishcam\vanishcam.exe __source "$PWD\vendor\test\woman_hands.jpg"
+          curl.exe -s --max-time 4 "http://127.0.0.1:48226/preview.mjpg?t=$token" -o preview.bin
+          $bytes = (Get-Item preview.bin).Length
+          Write-Host "preview: $bytes bytes in 4 seconds"
+          if ($bytes -lt 30000) { Write-Host "DASHBOARD: the preview did not come"; exit 1 }
+          dist\vanishcam\vanishcam.exe status
+          dist\vanishcam\vanishcam.exe __source webcam
+          dist\vanishcam\vanishcam.exe dashboard off
+          try { Invoke-WebRequest -Uri "http://127.0.0.1:48226/" -UseBasicParsing -TimeoutSec 3 | Out-Null; Write-Host "DASHBOARD: still answering after off"; exit 1 } catch { Write-Host "after off: nothing answers" }
+      - name: "Sign-in start: on, checked in the registry, run as Windows would, off"
+        shell: pwsh
+        run: |
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          dist\vanishcam\vanishcam.exe autostart on
+          $entry = (Get-ItemProperty $run).VanishCam
+          Write-Host "Windows will run: $entry"
+          if ($entry -notmatch 'vanishcam\.exe" start --hidden$') { exit 1 }
+          dist\vanishcam\vanishcam.exe doctor
+          # What Windows runs at sign-in, run now from a stopped VanishCam.
+          dist\vanishcam\vanishcam.exe stop
+          dist\vanishcam\vanishcam.exe start --hidden
+          $running = $false
+          foreach ($try in 1..30) {
+            dist\vanishcam\vanishcam.exe status | Out-Null
+            if ($LASTEXITCODE -eq 0) { $running = $true; break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $running) { Write-Host "SIGN-IN: VanishCam did not start"; dist\vanishcam\vanishcam.exe logs; exit 1 }
+          dist\vanishcam\vanishcam.exe status
+          dist\vanishcam\vanishcam.exe autostart off
+          $left = (Get-ItemProperty $run -ErrorAction SilentlyContinue).VanishCam
+          if ($left) { Write-Host "SIGN-IN: the entry is still there"; exit 1 }
+      # These two need a desktop to live on. A build machine has one, but it
+      # is not promised, so this is reported and not required.
+      - name: "Tray icon and keyboard shortcut"
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          dist\vanishcam\vanishcam.exe tray on
+          dist\vanishcam\vanishcam.exe set shortcut ctrl+alt+f9
+          Start-Sleep -Seconds 2
+          $status = dist\vanishcam\vanishcam.exe status | Out-String
+          Write-Host $status
+          if ($status -match 'Tray icon\s+showing') { Write-Host "TRAY: showing" } else { Write-Host "TRAY: not showing" }
+          if ($status -notmatch 'Shortcut\s+ctrl\+alt\+f9') { Write-Host "SHORTCUT: not set"; exit 1 }
+          # Press the keys as a person would. With no saved background there
+          # is nothing to vanish into, so the log shows the request arriving
+          # and being turned down for that reason.
+          dist\vanishcam\vanishcam.exe __presskeys ctrl+alt+f9
+          Start-Sleep -Seconds 2
+          $log = dist\vanishcam\vanishcam.exe logs | Out-String
+          $heard = ($log -split "`n") | Select-String "shortcut:"
+          Write-Host $heard
+          if (-not $heard) { Write-Host "SHORTCUT: the key press did not arrive"; exit 1 }
+          Write-Host "SHORTCUT: heard"
+          dist\vanishcam\vanishcam.exe set shortcut off
+          dist\vanishcam\vanishcam.exe tray off
+          dist\vanishcam\vanishcam.exe status
+
       # Zoom, OBS and other older apps read cameras through DirectShow rather
       # than Media Foundation. ffmpeg reads the same way, so it stands in for
       # them. Reported, but not required: it needs a download.

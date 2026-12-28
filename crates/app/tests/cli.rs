@@ -35,6 +35,7 @@ impl Sandbox {
             .env("VANISHCAM_SOCKET", &self.socket)
             .env("VANISHCAM_VENDOR", vendor())
             .env("XDG_STATE_HOME", &self.folder)
+            .env("VANISHCAM_NO_BROWSER", "1")
             .env_remove("LOCALAPPDATA")
             .env_remove("VANISHCAM_SOURCE")
             .output()
@@ -178,6 +179,9 @@ fn help_lists_the_commands() {
         "gesture",
         "overlay",
         "record",
+        "dashboard",
+        "tray",
+        "autostart",
         "webcams",
         "webcam",
         "get",
@@ -350,6 +354,258 @@ fn a_recording_holds_tracked_points_and_no_picture() {
         .contains("between 1 and 120"));
 }
 
+/// Sends one request to the dashboard and returns the status code and the
+/// first part of what came back.
+fn http(port: u16, request: &str) -> (u16, Vec<u8>) {
+    use std::io::{Read, Write};
+    let mut stream =
+        std::net::TcpStream::connect(("127.0.0.1", port)).expect("the dashboard should answer");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = Vec::new();
+    let mut chunk = [0u8; 8192];
+    // The preview never ends, so stop after a fair amount.
+    while answer.len() < 200_000 {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => answer.extend_from_slice(&chunk[..read]),
+        }
+    }
+    let code = std::str::from_utf8(&answer[..answer.len().min(12)])
+        .ok()
+        .and_then(|head| head.get(9..12)?.parse().ok())
+        .unwrap_or(0);
+    (code, answer)
+}
+
+fn get(port: u16, path: &str) -> (u16, Vec<u8>) {
+    http(
+        port,
+        &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    )
+}
+
+/// A port nothing is using right now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[test]
+fn the_dashboard_serves_its_page_and_guards_the_rest() {
+    let sandbox = Sandbox::new("dashboard");
+    let (person, _) = pictures(&sandbox.folder);
+    let port = free_port();
+    sandbox.ok(&["set", "dashboard_port", &port.to_string()]);
+
+    // Off by default, and it says so.
+    sandbox.ok(&["start"]);
+    assert!(sandbox
+        .fails(&["dashboard", "open"])
+        .contains("the dashboard is off"));
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+        "nothing should be listening yet"
+    );
+
+    let on = sandbox.ok(&["dashboard", "on"]);
+    let link = on
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("http://"))
+        .expect("a link")
+        .to_string();
+    let token = link
+        .split("?t=")
+        .nth(1)
+        .expect("a token in the link")
+        .to_string();
+    assert_eq!(link, format!("127.0.0.1:{port}/?t={token}"));
+    assert_eq!(token.len(), 32);
+    assert!(sandbox.ok(&["dashboard", "open"]).contains(&token));
+
+    // The page itself needs no token and carries none.
+    let (code, page) = get(port, "/");
+    let page = String::from_utf8_lossy(&page).into_owned();
+    assert_eq!(code, 200);
+    assert!(page.contains("<title>VanishCam</title>") && page.contains("Content-Security-Policy"));
+    assert!(!page.contains(&token));
+
+    // Everything else does.
+    assert_eq!(get(port, "/api/status").0, 403);
+    assert_eq!(
+        get(port, "/api/status?t=00000000000000000000000000000000").0,
+        403
+    );
+    assert_eq!(get(port, "/preview.mjpg").0, 403);
+    let (code, status) = get(port, &format!("/api/status?t={token}"));
+    assert_eq!(code, 200);
+    let body = String::from_utf8_lossy(&status).into_owned();
+    let json: serde_json::Value =
+        serde_json::from_str(body.split("\r\n\r\n").nth(1).expect("a body")).expect("JSON");
+    assert_eq!(json["status"]["visibility"], "visible");
+    assert_eq!(json["status"]["gesture"], "forehead");
+    assert_eq!(json["status"]["dashboard_port"], port);
+    assert_eq!(json["gestures"].as_array().map(Vec::len), Some(5));
+    assert!(json["settings"]
+        .as_array()
+        .is_some_and(|settings| settings.len() >= 10));
+
+    // A request that names another host is refused, token or not.
+    let (code, _) = http(
+        port,
+        &format!("GET /api/status?t={token} HTTP/1.1\r\nHost: evil.example\r\n\r\n"),
+    );
+    assert_eq!(code, 403);
+
+    // The one control: the gesture. Only with the token in a header, and only from the page itself.
+    let post = |extra: &str, body: &str| {
+        http(port, &format!("POST /api/gesture HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len())).0
+    };
+    let wipe = r#"{"gesture":"wipe"}"#;
+    assert_eq!(post("", wipe), 403);
+    assert_eq!(
+        post(
+            &format!("X-VanishCam-Token: {token}\r\nOrigin: https://evil.example\r\n"),
+            wipe
+        ),
+        403
+    );
+    assert!(
+        sandbox.ok(&["gestures"]).contains("* forehead"),
+        "nothing should have changed yet"
+    );
+    assert_eq!(
+        post(
+            &format!("X-VanishCam-Token: {token}\r\nOrigin: http://127.0.0.1:{port}\r\n"),
+            wipe
+        ),
+        200
+    );
+    assert!(sandbox.ok(&["gestures"]).contains("* wipe"));
+    assert!(sandbox.ok(&["status"]).contains("Gesture       wipe"));
+    assert_eq!(
+        post(
+            &format!("X-VanishCam-Token: {token}\r\n"),
+            r#"{"gesture":"salute"}"#
+        ),
+        400
+    );
+
+    // The preview is a stream of JPEG pictures, and asking for it switches the picture on.
+    sandbox.ok(&["__source", &person]);
+    let (code, stream) = get(port, &format!("/preview.mjpg?t={token}"));
+    assert_eq!(code, 200);
+    let pictures = stream
+        .windows(3)
+        .filter(|window| window == b"\xff\xd8\xff")
+        .count();
+    assert!(
+        pictures >= 2,
+        "{pictures} pictures in {} bytes",
+        stream.len()
+    );
+    assert!(String::from_utf8_lossy(&stream[..300]).contains("multipart/x-mixed-replace"));
+
+    // Off means nothing is listening, and a new start gives a new token.
+    sandbox.ok(&["dashboard", "off"]);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    assert!(sandbox
+        .fails(&["dashboard", "open"])
+        .contains("the dashboard is off"));
+    let again = sandbox.ok(&["dashboard", "on"]);
+    assert!(
+        again.contains(&format!("127.0.0.1:{port}")) && !again.contains(&token),
+        "{again}"
+    );
+    assert_eq!(
+        get(port, &format!("/api/status?t={token}")).0,
+        403,
+        "the old link must stop working"
+    );
+
+    // It stays on over a restart, because it was asked for.
+    sandbox.ok(&["stop"]);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    sandbox.ok(&["start"]);
+    assert_eq!(get(port, "/").0, 200);
+}
+
+#[test]
+fn a_taken_port_is_reported_not_worked_around() {
+    let sandbox = Sandbox::new("port");
+    let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    sandbox.ok(&["set", "dashboard_port", &port.to_string()]);
+    sandbox.ok(&["start"]);
+    let output = sandbox.fails(&["dashboard", "on"]);
+    assert!(
+        output.contains(&format!("port {port} is in use")) && output.contains("dashboard_port"),
+        "{output}"
+    );
+    // Freed, it works at the next change of settings.
+    drop(taken);
+    let other = free_port();
+    assert!(sandbox
+        .ok(&["set", "dashboard_port", &other.to_string()])
+        .contains("dashboard_port is now"));
+    assert!(sandbox
+        .ok(&["dashboard", "open"])
+        .contains(&format!("127.0.0.1:{other}")));
+}
+
+#[test]
+fn the_desktop_extras_are_off_until_asked_for() {
+    let sandbox = Sandbox::new("extras");
+    let all = sandbox.ok(&["get"]);
+    for off in ["dashboard", "tray"] {
+        assert!(
+            all.lines()
+                .any(|line| line.trim_start().starts_with(off) && line.contains(" off ")),
+            "{off} should be off:\n{all}"
+        );
+    }
+    assert_eq!(sandbox.ok(&["get", "shortcut"]).trim(), "");
+
+    assert!(sandbox.ok(&["tray", "on"]).contains("tray is now on"));
+    assert!(sandbox
+        .ok(&["set", "shortcut", "Alt+Ctrl+V"])
+        .contains("shortcut is now ctrl+alt+v"));
+    assert!(sandbox
+        .fails(&["set", "shortcut", "v"])
+        .contains("Ctrl, Alt or the Windows key"));
+    assert!(sandbox
+        .ok(&["set", "shortcut", "off"])
+        .contains("shortcut is now not set."));
+    assert!(sandbox.ok(&["tray", "off"]).contains("tray is now off"));
+
+    // Starting at sign-in is a Windows matter, and the command says so here.
+    assert!(sandbox
+        .fails(&["autostart", "on"])
+        .contains("Windows 11 only"));
+
+    // A hidden start, as Windows does at sign-in, says nothing and starts it.
+    let quiet = sandbox.run(&["start", "--hidden"]);
+    assert!(
+        quiet.status.success() && text(&quiet).is_empty(),
+        "{}",
+        text(&quiet)
+    );
+    let mut running = false;
+    for _ in 0..50 {
+        if sandbox.run(&["status"]).status.success() {
+            running = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(running, "a hidden start should start VanishCam");
+}
+
 #[test]
 fn a_capture_without_pictures_says_why() {
     let sandbox = Sandbox::new("nopicture");
@@ -397,6 +653,8 @@ fn settings_are_kept_and_checked() {
         "gestures_on",
         "hold",
         "overlay",
+        "dashboard",
+        "dashboard_port",
     ] {
         assert!(all.contains(name), "{name} missing from:\n{all}");
     }

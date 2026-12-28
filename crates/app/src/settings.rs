@@ -31,6 +31,15 @@ pub struct Settings {
     pub hold: f32,
     /// Whether what the tracker sees is drawn onto the picture.
     pub overlay: bool,
+    /// Whether the dashboard, the overview page in the browser, is on.
+    pub dashboard: bool,
+    /// The port the dashboard answers on.
+    pub dashboard_port: u16,
+    /// Whether the icon by the clock is shown.
+    pub tray: bool,
+    /// A keyboard shortcut that hides you or brings you back from any app,
+    /// such as `ctrl+alt+v`. Empty for none.
+    pub shortcut: String,
 }
 
 impl Default for Settings {
@@ -47,9 +56,16 @@ impl Default for Settings {
             gestures_on: true,
             hold: 0.4,
             overlay: false,
+            dashboard: false,
+            dashboard_port: DASHBOARD_PORT,
+            tray: false,
+            shortcut: String::new(),
         }
     }
 }
+
+/// The dashboard's port unless changed: 4, then VCAM on a phone keypad.
+pub const DASHBOARD_PORT: u16 = 48226;
 
 /// One setting as `vanishcam get` and `vanishcam set` see it.
 pub struct Entry {
@@ -69,6 +85,10 @@ pub const ENTRIES: &[Entry] = &[
     Entry { name: "grow", help: "pixels the mask stays solid past your outline, 0 to 60" },
     Entry { name: "soften", help: "pixels of fade beyond that, 4 to 40" },
     Entry { name: "overlay", help: "draw what the tracker sees onto the picture: on or off" },
+    Entry { name: "dashboard", help: "the overview page in your browser: on or off" },
+    Entry { name: "dashboard_port", help: "the port the dashboard answers on, 1024 to 65535" },
+    Entry { name: "tray", help: "the icon by the clock: on or off" },
+    Entry { name: "shortcut", help: "keys that hide you or bring you back from any app, as in ctrl+alt+v; empty for none" },
 ];
 
 /// Reads a switch: on or off, in the words people use.
@@ -142,6 +162,13 @@ impl Settings {
         if !(0.2..=2.0).contains(&self.hold) {
             anyhow::bail!("hold must be between 0.2 and 2 seconds");
         }
+        if self.dashboard_port < 1024 {
+            anyhow::bail!("dashboard_port must be between 1024 and 65535");
+        }
+        if !self.shortcut.is_empty() {
+            crate::shortcut::Shortcut::parse(&self.shortcut)
+                .map_err(|problem| anyhow::anyhow!(problem))?;
+        }
         Ok(())
     }
 
@@ -158,6 +185,10 @@ impl Settings {
             "gestures_on" => on_off(self.gestures_on).to_string(),
             "hold" => self.hold.to_string(),
             "overlay" => on_off(self.overlay).to_string(),
+            "dashboard" => on_off(self.dashboard).to_string(),
+            "dashboard_port" => self.dashboard_port.to_string(),
+            "tray" => on_off(self.tray).to_string(),
+            "shortcut" => self.shortcut.clone(),
             _ => return None,
         })
     }
@@ -199,6 +230,21 @@ impl Settings {
                     .map_err(|_| number("a number of seconds"))?
             }
             "overlay" => changed.overlay = switch(value)?,
+            "dashboard" => changed.dashboard = switch(value)?,
+            "dashboard_port" => {
+                changed.dashboard_port =
+                    value.trim().parse().map_err(|_| number("a port number"))?
+            }
+            "tray" => changed.tray = switch(value)?,
+            "shortcut" => {
+                let value = value.trim();
+                changed.shortcut = match value.to_ascii_lowercase().as_str() {
+                    "" | "off" | "none" => String::new(),
+                    _ => crate::shortcut::Shortcut::parse(value)
+                        .map_err(|problem| anyhow::anyhow!(problem))?
+                        .name(),
+                };
+            }
             _ => anyhow::bail!("there is no setting called `{name}`. `vanishcam get` lists them."),
         }
         changed.check()?;
@@ -270,6 +316,12 @@ mod tests {
             ("gestures_on", "maybe"),
             ("hold", "9"),
             ("overlay", "2"),
+            ("dashboard", "perhaps"),
+            ("dashboard_port", "80"),
+            ("dashboard_port", "99999"),
+            ("tray", "sometimes"),
+            ("shortcut", "v"),
+            ("shortcut", "ctrl+alt"),
         ] {
             assert!(
                 settings.set(name, value).is_err(),
@@ -315,6 +367,18 @@ mod tests {
             (tracker.gesture, tracker.hold, tracker.enabled),
             (GestureKind::Wipe, 0.8, true)
         );
+    }
+
+    #[test]
+    fn a_shortcut_is_kept_in_its_standard_form_and_can_be_cleared() {
+        let mut settings = Settings::default();
+        settings.set("shortcut", " Alt + Control + V ").unwrap();
+        assert_eq!(settings.shortcut, "ctrl+alt+v");
+        for none in ["", "off", "none"] {
+            settings.set("shortcut", "ctrl+alt+v").unwrap();
+            settings.set("shortcut", none).unwrap();
+            assert_eq!(settings.shortcut, "", "`{none}` should clear it");
+        }
     }
 
     #[test]

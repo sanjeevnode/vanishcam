@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>VanishCam</title>
+<style>
+  :root {
+    --bg: #101317; --panel: #171b21; --line: #272d36; --text: #e7eaef; --muted: #98a2b0;
+    --accent: #5684ff; --good: #3ccf8a; --warn: #f0b64a; --bad: #ee6a6a;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  }
+  main { max-width: 1120px; margin: 0 auto; padding: 28px 24px 40px; }
+  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 22px; }
+  h1 { font-size: 22px; font-weight: 600; letter-spacing: 0.01em; margin: 0; }
+  h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 12px; }
+  .version { color: var(--muted); font-size: 13px; }
+  .state {
+    margin-left: auto; padding: 4px 12px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    border: 1px solid var(--line); color: var(--muted);
+  }
+  .state[data-state="visible"] { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, transparent); }
+  .state[data-state="invisible"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+  .state[data-state="disappearing"], .state[data-state="reappearing"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+  .top { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(280px, 1fr); gap: 20px; align-items: start; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .preview { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; overflow: hidden; }
+  .preview img { width: 100%; height: 100%; display: block; object-fit: contain; }
+  .preview p { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--muted); }
+  .under { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; margin-top: 12px; min-height: 30px; }
+  .hint { color: var(--muted); font-size: 13px; flex: 1; min-width: 0; }
+  .hint b { color: var(--text); font-weight: 600; }
+  .meter { width: 140px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; flex: none; }
+  .meter span { display: block; height: 100%; width: 0; background: var(--good); transition: width 120ms linear; }
+  button {
+    font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 12px; cursor: pointer;
+  }
+  button:hover { border-color: var(--muted); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px 16px; }
+  dt { color: var(--muted); white-space: nowrap; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  dd.good { color: var(--good); } dd.warn { color: var(--warn); } dd.bad { color: var(--bad); }
+  .gestures { margin-top: 20px; }
+  .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(196px, 1fr)); gap: 10px; }
+  .choice { text-align: left; padding: 12px 14px; border-radius: 8px; width: 100%; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; }
+  .choice strong { display: block; font-weight: 600; margin-bottom: 3px; }
+  .choice span { color: var(--muted); font-size: 13px; line-height: 1.45; display: block; }
+  .choice[aria-checked="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .choice[aria-checked="true"] strong::after { content: "in use"; margin-left: 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
+  .settings { margin-top: 20px; }
+  .settings dl { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 18px; }
+  .settings div { min-width: 0; }
+  .settings dt { font-size: 13px; }
+  footer { margin-top: 22px; color: var(--muted); font-size: 13px; }
+  code { font: 13px/1.4 "Cascadia Mono", Consolas, monospace; color: var(--text); background: var(--line); padding: 1px 5px; border-radius: 4px; }
+  .notice { border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); color: var(--warn); border-radius: 8px; padding: 12px 14px; margin-bottom: 18px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 860px) { .top { grid-template-columns: minmax(0, 1fr); } .state { margin-left: 0; } }
+  @media (max-width: 560px) { .hint { flex-basis: 100%; } .meter { flex: 1; } }
+  @media (prefers-reduced-motion: reduce) { .meter span { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>VanishCam</h1>
+    <span class="version" id="version"></span>
+    <span class="state" id="state" data-state="">Connecting</span>
+  </header>
+
+  <p class="notice" id="notice" hidden></p>
+
+  <div class="top">
+    <section class="panel" aria-labelledby="preview-title">
+      <h2 id="preview-title">What apps see</h2>
+      <div class="preview">
+        <p id="preview-empty">The preview starts when the webcam does.</p>
+        <img id="preview" alt="The picture the VanishCam camera is sending" hidden>
+      </div>
+      <div class="under">
+        <span class="hint" id="hint" aria-live="polite"></span>
+        <span class="meter" role="progressbar" aria-label="How far along the gesture is" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="meter"><span></span></span>
+        <button type="button" id="pause">Pause preview</button>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="status-title">
+      <h2 id="status-title">Right now</h2>
+      <dl id="status"></dl>
+    </section>
+  </div>
+
+  <section class="panel gestures" aria-labelledby="gesture-title">
+    <h2 id="gesture-title">Gesture</h2>
+    <div class="choices" role="radiogroup" aria-labelledby="gesture-title" id="choices"></div>
+  </section>
+
+  <section class="panel settings" aria-labelledby="settings-title">
+    <h2 id="settings-title">Settings</h2>
+    <dl id="settings"></dl>
+  </section>
+
+  <footer>
+    This page can change one thing: the gesture. Everything else is done with <code>vanishcam</code> in the terminal.
+    Only this PC can open this page, and while the preview is showing, the webcam is on.
+  </footer>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+
+  // The link carries a token. Keep it for this tab only, and take it out of
+  // the address bar so it is not left in the history.
+  const fromLink = new URLSearchParams(location.search).get("t");
+  if (fromLink) {
+    sessionStorage.setItem("vanishcam-token", fromLink);
+    history.replaceState(null, "", location.pathname);
+  }
+  const token = sessionStorage.getItem("vanishcam-token") || "";
+
+  let paused = false;
+  let streaming = false;
+  let builtFor = "";
+
+  function notice(text) {
+    $("notice").textContent = text;
+    $("notice").hidden = !text;
+  }
+
+  function row(list, name, value, tone) {
+    const dt = document.createElement("dt");
+    dt.textContent = name;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    if (tone) dd.className = tone;
+    list.append(dt, dd);
+  }
+
+  function preview(on) {
+    const img = $("preview");
+    if (on && !streaming) {
+      img.src = "/preview.mjpg?t=" + encodeURIComponent(token) + "&n=" + Date.now();
+      streaming = true;
+    } else if (!on && streaming) {
+      img.removeAttribute("src");
+      img.hidden = true;
+      streaming = false;
+    }
+  }
+  $("preview").addEventListener("load", () => { $("preview").hidden = false; $("preview-empty").hidden = true; });
+  $("preview").addEventListener("error", () => { streaming = false; $("preview").hidden = true; $("preview-empty").hidden = false; });
+
+  $("pause").addEventListener("click", () => {
+    paused = !paused;
+    $("pause").textContent = paused ? "Show preview" : "Pause preview";
+    $("preview-empty").textContent = paused ? "The preview is paused. The webcam rests unless an app is using the camera." : "The preview starts when the webcam does.";
+    $("preview-empty").hidden = false;
+    preview(!paused);
+  });
+
+  async function choose(name) {
+    try {
+      const answer = await fetch("/api/gesture", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-VanishCam-Token": token },
+        body: JSON.stringify({ gesture: name }),
+      });
+      if (!answer.ok) notice("The gesture was not changed: " + (await answer.text()));
+      refresh();
+    } catch {
+      notice("The gesture was not changed: VanishCam did not answer.");
+    }
+  }
+
+  function gestures(list, active) {
+    const key = list.map((g) => g.name).join(",");
+    if (key !== builtFor) {
+      $("choices").replaceChildren(...list.map((gesture) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "choice";
+        button.setAttribute("role", "radio");
+        button.dataset.name = gesture.name;
+        const title = document.createElement("strong");
+        title.textContent = gesture.title;
+        const how = document.createElement("span");
+        how.textContent = gesture.how;
+        button.append(title, how);
+        button.addEventListener("click", () => choose(gesture.name));
+        return button;
+      }));
+      builtFor = key;
+    }
+    for (const button of $("choices").children) {
+      button.setAttribute("aria-checked", String(button.dataset.name === active));
+    }
+  }
+
+  const backgrounds = {
+    "none": ["None yet. Take one with vanishcam background capture", "warn"],
+    "good": ["Good", "good"],
+    "drifting": ["Drifting: the room has changed a little", "warn"],
+    "needs recapture": ["Needs recapture: the room no longer looks like the photo", "bad"],
+  };
+
+  function show(data) {
+    const s = data.status;
+    $("version").textContent = s.version;
+    const state = $("state");
+    state.dataset.state = s.visibility;
+    state.textContent = s.visibility.charAt(0).toUpperCase() + s.visibility.slice(1);
+
+    const list = $("status");
+    list.replaceChildren();
+    if (s.camera_error) row(list, "Camera", "Not created: " + s.camera_error, "bad");
+    else row(list, "Camera", s.camera_listed ? "In camera lists" : "Starting", s.camera_listed ? "" : "warn");
+    row(list, "Picture", s.picture);
+    row(list, "Used by an app", s.watched ? "Yes" : "No");
+    row(list, "You", s.person > 0 ? s.visibility + ", filling " + Math.round(s.person * 100) + "% of the picture" : s.visibility);
+    const [words, tone] = backgrounds[s.background] || [s.background, ""];
+    row(list, "Background", words, tone);
+    if (s.capture !== "idle" && s.capture !== "done") row(list, "Capture", s.capture_problem ? "Failed: " + s.capture_problem : s.capture, s.capture_problem ? "bad" : "");
+    row(list, "Gesture", s.gestures_on ? s.gesture + (s.tracking_rate > 0 ? ", " + s.hands + " hand(s) seen" : "") : s.gesture + ", switched off", s.gestures_on ? "" : "warn");
+    if (s.fps > 0) row(list, "Speed", s.fps.toFixed(1) + " frames a second, " + Math.round(s.frame_ms) + " ms a frame");
+    if (s.overlay) row(list, "Overlay", "On: others see it too", "warn");
+    if (s.problem) row(list, "Problem", s.problem, "bad");
+
+    const active = data.gestures.find((g) => g.name === s.gesture);
+    const hint = $("hint");
+    hint.replaceChildren();
+    if (!s.gestures_on) hint.textContent = "Gestures are switched off.";
+    else if (s.tracking_rate > 0 && active) {
+      const name = document.createElement("b");
+      name.textContent = active.title + ": ";
+      hint.append(name, s.gesture_note || "ready");
+    } else hint.textContent = "The gesture is looked for while the picture is running.";
+    const share = Math.round(Math.max(0, Math.min(1, s.gesture_progress)) * 100);
+    $("meter").setAttribute("aria-valuenow", String(share));
+    $("meter").firstElementChild.style.width = share + "%";
+
+    gestures(data.gestures, s.gesture);
+
+    const settings = $("settings");
+    settings.replaceChildren(...data.settings.map(([name, value]) => {
+      const cell = document.createElement("div");
+      const dt = document.createElement("dt");
+      dt.textContent = name;
+      const dd = document.createElement("dd");
+      dd.textContent = value === "" ? "not set" : value;
+      cell.append(dt, dd);
+      return cell;
+    }));
+  }
+
+  async function refresh() {
+    if (!token) {
+      notice("This page needs its link. Run vanishcam dashboard open in a terminal.");
+      $("state").textContent = "No link";
+      return;
+    }
+    try {
+      const answer = await fetch("/api/status", { headers: { "X-VanishCam-Token": token }, cache: "no-store" });
+      if (answer.status === 403) {
+        notice("This link is no longer good. Run vanishcam dashboard open in a terminal for a new one.");
+        $("state").textContent = "No link";
+        $("state").dataset.state = "";
+        preview(false);
+        return;
+      }
+      show(await answer.json());
+      notice("");
+      preview(!paused);
+    } catch {
+      notice("VanishCam is not answering. It may have stopped, or the dashboard was switched off.");
+      $("state").textContent = "Not connected";
+      $("state").dataset.state = "";
+      streaming = false;
+    }
+  }
+
+  refresh();
+  setInterval(refresh, 500);
+})();
+</script>
+</body>
+</html>

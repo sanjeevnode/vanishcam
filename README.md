@@ -20,6 +20,10 @@ VanishCam is a small Windows 11 program that sits between your webcam and your m
 | `vanishcam status` | What it is doing: the webcam, whether an app is using the camera, whether you are showing, how well the photo still fits the room, and the speed |
 | `vanishcam webcams`, `webcam <number or name>` | Lists the webcams and chooses one |
 | `vanishcam get`, `set <name> <value>` | Settings: how long a pose is held, how long the dissolve takes, how many specks, which way they drift, how far the mask reaches past your outline |
+| `vanishcam dashboard on`, `off`, `open` | An overview page in your browser: the live preview, the status, and the gesture picker. Off by default. Only this PC can open it, with the link the command gives; it can change nothing but the gesture |
+| `vanishcam tray on`, `off` | An icon by the clock with a small menu. Off by default |
+| `vanishcam set shortcut ctrl+alt+v` | A keyboard shortcut that hides you and brings you back from any app. None by default |
+| `vanishcam autostart on`, `off` | Start when you sign in to Windows. Off by default |
 | `vanishcam selftest` | Opens the camera the way an app would, in both formats it offers, and checks the picture |
 | `vanishcam doctor` | Checks that everything it needs is in place |
 | `vanishcam logs` | The end of the logs |
@@ -78,7 +82,7 @@ cargo clippy --target x86_64-pc-windows-msvc -p vanishcam -p vanishcam-camera-so
 
 ## Nothing leaves your PC
 
-VanishCam makes no network connections.
+VanishCam makes no network connections. The dashboard, when you switch it on, answers on this PC's own address only (`127.0.0.1`), which never leaves the machine; its page loads nothing from anywhere else.
 
 It uses MediaPipe for vision, pinned to version **0.10.33** on purpose. From 0.10.35 on, MediaPipe's library reports usage to Google and has no switch to turn that off. 0.10.33 is the last release without it: its Windows library does not link a networking library at all, and a traced test run on Linux made no network calls. `cargo xtask fetch` refuses any MediaPipe library that contains the logging address or a Windows networking library.
 

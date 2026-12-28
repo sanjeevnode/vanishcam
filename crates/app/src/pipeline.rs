@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use vanishcam_camera_link::pixels::rgb_to_nv12;
@@ -61,6 +61,8 @@ pub struct Live {
     pub gesture: String,
     pub gestures_on: bool,
     pub gesture_note: String,
+    /// How far along the gesture is, 0 to 1.
+    pub gesture_progress: f32,
     pub hands: u32,
     pub tracking_rate: f32,
     pub overlay: bool,
@@ -68,10 +70,97 @@ pub struct Live {
     pub recording_note: String,
 }
 
+/// The size of the dashboard's preview: half the picture each way.
+pub const PREVIEW_W: usize = W / 2;
+pub const PREVIEW_H: usize = H / 2;
+/// The preview counts as wanted for this long after it was last asked for.
+const PREVIEW_WANTED_FOR: Duration = Duration::from_millis(1500);
+
+struct PreviewFrame {
+    rgb: Vec<u8>,
+    /// Counts pictures, so a viewer can tell a new one from one it has had.
+    number: u64,
+    wanted_at: Option<Instant>,
+}
+
+/// The newest picture the camera was sent, at half size, for the dashboard.
+/// It is only kept up to date while somebody is asking for it.
+pub struct Preview {
+    frame: Mutex<PreviewFrame>,
+    arrived: Condvar,
+}
+
+impl Preview {
+    fn new() -> Preview {
+        Preview {
+            frame: Mutex::new(PreviewFrame {
+                rgb: vec![0; PREVIEW_W * PREVIEW_H * 3],
+                number: 0,
+                wanted_at: None,
+            }),
+            arrived: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PreviewFrame> {
+        self.frame.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Says that someone is looking. Has to be repeated to keep it so.
+    pub fn want(&self) {
+        self.lock().wanted_at = Some(Instant::now());
+    }
+
+    pub fn wanted(&self) -> bool {
+        self.lock()
+            .wanted_at
+            .is_some_and(|at| at.elapsed() < PREVIEW_WANTED_FOR)
+    }
+
+    /// Waits up to `timeout` for a picture newer than number `seen`.
+    pub fn newer_than(&self, seen: u64, timeout: Duration) -> Option<(u64, Vec<u8>)> {
+        let frame = self.lock();
+        let (frame, _) = self
+            .arrived
+            .wait_timeout_while(frame, timeout, |frame| frame.number == seen)
+            .unwrap_or_else(|p| p.into_inner());
+        (frame.number != seen).then(|| (frame.number, frame.rgb.clone()))
+    }
+
+    /// Takes a full-size picture and keeps it at half size.
+    fn publish(&self, rgb: &[u8]) {
+        let mut frame = self.lock();
+        for (y, row) in frame
+            .rgb
+            .as_chunks_mut::<{ PREVIEW_W * 3 }>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let upper = &rgb[y * 2 * W * 3..][..W * 3];
+            let lower = &rgb[(y * 2 + 1) * W * 3..][..W * 3];
+            // Each pixel is the average of a square of four.
+            for (at, value) in row.iter_mut().enumerate() {
+                let (x, channel) = (at / 3, at % 3);
+                let from = x * 6 + channel;
+                let sum = upper[from] as u16
+                    + upper[from + 3] as u16
+                    + lower[from] as u16
+                    + lower[from + 3] as u16;
+                *value = (sum / 4) as u8;
+            }
+        }
+        frame.number += 1;
+        drop(frame);
+        self.arrived.notify_all();
+    }
+}
+
 #[derive(Clone)]
 pub struct Handle {
     commands: mpsc::Sender<(Command, mpsc::Sender<Answer>)>,
     live: Arc<Mutex<Live>>,
+    preview: Arc<Preview>,
 }
 
 impl Handle {
@@ -94,6 +183,10 @@ impl Handle {
     pub fn live(&self) -> Live {
         self.live.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
+
+    pub fn preview(&self) -> Arc<Preview> {
+        Arc::clone(&self.preview)
+    }
 }
 
 /// Starts the pipeline on its own thread.
@@ -106,13 +199,15 @@ pub fn spawn(stop: Arc<AtomicBool>) -> std::io::Result<(Handle, std::thread::Joi
         recording: String::from("idle"),
         ..Live::default()
     }));
+    let preview = Arc::new(Preview::new());
     let handle = Handle {
         commands,
         live: Arc::clone(&live),
+        preview: Arc::clone(&preview),
     };
     let thread = std::thread::Builder::new()
         .name("vanishcam-pipeline".into())
-        .spawn(move || Pipeline::new(stop, live, inbox).run())?;
+        .spawn(move || Pipeline::new(stop, live, preview, inbox).run())?;
     Ok((handle, thread))
 }
 
@@ -138,6 +233,8 @@ const RETRY_SOURCE: Duration = Duration::from_secs(2);
 struct Pipeline {
     stop: Arc<AtomicBool>,
     live: Arc<Mutex<Live>>,
+    /// The dashboard's copy of the picture, kept while it is being watched.
+    preview: Arc<Preview>,
     inbox: mpsc::Receiver<(Command, mpsc::Sender<Answer>)>,
     started: Instant,
     settings: Settings,
@@ -169,6 +266,8 @@ struct Pipeline {
     have_frame: bool,
     /// A message card, kept so it is drawn once and not thirty times a second.
     card: (String, Vec<u8>),
+    /// The same card as a plain picture, for the dashboard's preview.
+    card_rgb: Vec<u8>,
 
     test_card_until: Option<Instant>,
     test_frames: u64,
@@ -187,6 +286,7 @@ impl Pipeline {
     fn new(
         stop: Arc<AtomicBool>,
         live: Arc<Mutex<Live>>,
+        preview: Arc<Preview>,
         inbox: mpsc::Receiver<(Command, mpsc::Sender<Answer>)>,
     ) -> Pipeline {
         let settings = Settings::load().unwrap_or_else(|error| {
@@ -197,6 +297,7 @@ impl Pipeline {
         Pipeline {
             stop,
             live,
+            preview,
             inbox,
             started: now,
             settings,
@@ -218,6 +319,7 @@ impl Pipeline {
             frame: vec![0; FRAME_BYTES],
             have_frame: false,
             card: (String::new(), vec![0; FRAME_BYTES]),
+            card_rgb: vec![0; RGB_BYTES],
             test_card_until: None,
             test_frames: 0,
             next_frame: now,
@@ -503,7 +605,9 @@ impl Pipeline {
             .as_ref()
             .is_some_and(|engine| engine.capture_progress().is_running());
         let recording = self.recording();
-        if !watched && !capturing && !recording {
+        // The dashboard's preview counts as someone looking, like an app.
+        let previewed = self.preview.wanted();
+        if !watched && !capturing && !recording && !previewed {
             // Nobody is looking: let go of the webcam, so its light goes out.
             if self.source.is_some() {
                 self.close_source();
@@ -549,6 +653,9 @@ impl Pipeline {
                     }
                     rgb_to_nv12(&self.out_rgb, W, H, &mut self.frame);
                     self.have_frame = true;
+                    if previewed {
+                        self.preview.publish(&self.out_rgb);
+                    }
                 }
                 if report.background_changed {
                     match engine.background().save(&paths::background_file()) {
@@ -676,13 +783,20 @@ impl Pipeline {
 
     /// Shows a card with `message` on it.
     fn show_card(&mut self, message: &str, watched: bool) {
-        if watched {
+        let previewed = self.preview.wanted();
+        if watched || previewed {
             if self.card.0 != message {
                 card::render(&mut self.out_rgb, message);
                 rgb_to_nv12(&self.out_rgb, W, H, &mut self.card.1);
                 self.card.0 = message.to_string();
+                self.card_rgb.copy_from_slice(&self.out_rgb);
             }
-            self.link.write(&self.card.1, clock::now());
+            if watched {
+                self.link.write(&self.card.1, clock::now());
+            }
+            if previewed {
+                self.preview.publish(&self.card_rgb);
+            }
         }
         self.have_frame = false;
         self.fps = 0.0;
@@ -704,6 +818,9 @@ impl Pipeline {
                 rgb_to_nv12(plate, W, H, &mut self.card.1);
                 self.card.0.clear();
                 self.link.write(&self.card.1, clock::now());
+            }
+            if self.preview.wanted() {
+                self.preview.publish(plate);
             }
             self.have_frame = false;
             std::thread::sleep(Duration::from_millis(100));
@@ -794,6 +911,7 @@ impl Pipeline {
         live.gestures_on =
             self.settings.gestures_on && self.tracker.is_some() && tracker_problem.is_none();
         live.gesture_note = gesture_note;
+        live.gesture_progress = self.tracking.progress;
         live.hands = self.tracking.hands.len() as u32;
         live.tracking_rate = self.tracking.rate;
         live.overlay = self.settings.overlay;

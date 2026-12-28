@@ -136,6 +136,42 @@ Things you can change, and the values they have now:
   .\vanishcam set particles 60000   more, finer specks
 
 
+6. Extras, all off until you switch them on
+-------------------------------------------
+
+The dashboard is a page in your browser with the live preview, what VanishCam
+is doing, and the five gestures to pick from. It is the easy place to try a
+gesture out. It can change nothing but the gesture.
+
+  .\vanishcam dashboard on      switches it on and prints its link
+  .\vanishcam dashboard open    opens it in your browser
+  .\vanishcam dashboard off
+
+Only this PC can open the page, and only with the link the command gives.
+While its preview is showing, the webcam is on. It uses port 48226; if
+something else has that port, `vanishcam set dashboard_port 48300` moves it.
+
+The icon by the clock has a small menu: disappear or reappear, take the photo
+of the empty room, open the dashboard, stop.
+
+  .\vanishcam tray on
+  .\vanishcam tray off
+
+A keyboard shortcut that works from any app, for when your hands are on the
+keys anyway:
+
+  .\vanishcam set shortcut ctrl+alt+v
+  .\vanishcam set shortcut off
+
+Starting when you sign in to Windows:
+
+  .\vanishcam autostart on
+  .\vanishcam autostart off
+
+A window may flash for a moment at sign-in. If you move this folder, run
+`autostart on` again from the new place.
+
+
 Other commands
 --------------
 
