@@ -17,9 +17,12 @@ pub enum Request {
     Stop,
     /// "disappear", "reappear" or "toggle".
     Trigger(String),
-    /// Capture the background after this many seconds.
+    /// Capture the background after this many seconds. `anyway` takes the
+    /// photo even if something shaped like a person is in it.
     CaptureBackground {
         delay: f32,
+        #[serde(default)]
+        anyway: bool,
     },
     /// Throw the saved background away.
     ClearBackground,

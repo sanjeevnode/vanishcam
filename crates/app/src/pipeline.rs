@@ -30,7 +30,7 @@ use crate::source::{FrameSource, StillImage};
 /// What a command can ask of the pipeline.
 pub enum Command {
     Trigger(Trigger),
-    Capture { delay: f32 },
+    Capture { delay: f32, anyway: bool },
     ClearBackground,
     SettingsChanged,
     UseSource(String),
@@ -430,9 +430,9 @@ impl Pipeline {
                     Err(refused) => Err(format!("not done: {}", refused.explain())),
                 }
             }
-            Command::Capture { delay } => {
+            Command::Capture { delay, anyway } => {
                 let now = self.now_ms();
-                self.engine_or_problem()?.start_capture(now, delay);
+                self.engine_or_problem()?.start_capture(now, delay, anyway);
                 // Try the webcam at once rather than at the next retry.
                 self.retry_source_at = Instant::now();
                 Ok(String::from("Capture started."))

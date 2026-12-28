@@ -98,7 +98,7 @@ fn a_person_vanishes_and_comes_back() {
     assert_eq!(engine.trigger(Trigger::Toggle), Err(Refused::NoBackground));
 
     // Capture the background with the person out of the picture.
-    engine.start_capture(clock, 0.2);
+    engine.start_capture(clock, 0.2, false);
     let report = run(&mut engine, &empty_room, &mut clock, &mut out, 4);
     assert!(report.capture.is_running(), "{:?}", report.capture);
     let mut finished = 0;
@@ -175,7 +175,7 @@ fn a_capture_waits_for_the_person_to_leave_and_gives_up_in_the_end() {
     let mut out = vec![0u8; RGB_BYTES];
     let mut clock = 0i64;
 
-    engine.start_capture(clock, 0.0);
+    engine.start_capture(clock, 0.0, false);
     let report = run(&mut engine, &with_person, &mut clock, &mut out, 10);
     assert_eq!(
         report.capture,
@@ -197,6 +197,13 @@ fn a_capture_waits_for_the_person_to_leave_and_gives_up_in_the_end() {
     assert!(!engine.background().has_plate());
     // The output was the live picture throughout.
     assert_eq!(out, with_person);
+
+    // Told to take it anyway, it does: for rooms where the model sees a
+    // person in a coat on a chair.
+    engine.start_capture(clock, 0.0, true);
+    let report = run(&mut engine, &with_person, &mut clock, &mut out, 40);
+    assert_eq!(report.capture, vanishcam_engine::background_capture::Done);
+    assert!(engine.background().has_plate());
 }
 
 #[test]
@@ -205,7 +212,7 @@ fn one_frame_is_fast_enough() {
     let mut engine = engine();
     let mut out = vec![0u8; RGB_BYTES];
     let mut clock = 0i64;
-    engine.start_capture(clock, 0.0);
+    engine.start_capture(clock, 0.0, false);
     run(&mut engine, &empty_room, &mut clock, &mut out, 40);
     run(&mut engine, &with_person, &mut clock, &mut out, 5);
     engine.trigger(Trigger::Disappear).unwrap();
@@ -237,7 +244,7 @@ fn pictures_of_a_transition_can_be_written_out() {
     let mut engine = engine();
     let mut out = vec![0u8; RGB_BYTES];
     let mut clock = 0i64;
-    engine.start_capture(clock, 0.0);
+    engine.start_capture(clock, 0.0, false);
     run(&mut engine, &empty_room, &mut clock, &mut out, 40);
     run(&mut engine, &with_person, &mut clock, &mut out, 5);
     engine.trigger(Trigger::Disappear).unwrap();

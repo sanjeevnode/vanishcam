@@ -127,6 +127,8 @@ struct CaptureJob {
     /// When collecting may begin.
     start_at: i64,
     frames: Capture,
+    /// Take the photo whatever the outline model sees in it.
+    anyway: bool,
 }
 
 pub struct Engine {
@@ -200,12 +202,18 @@ impl Engine {
 
     /// Starts capturing a background after `delay_seconds`. `now_ms` is the
     /// same clock `process` is given.
-    pub fn start_capture(&mut self, now_ms: i64, delay_seconds: f32) {
+    ///
+    /// Normally the photo is only taken once nobody is in the picture.
+    /// `anyway` takes it regardless: the outline model sometimes sees a
+    /// person in a coat on a chair, and then the room would never count as
+    /// empty.
+    pub fn start_capture(&mut self, now_ms: i64, delay_seconds: f32, anyway: bool) {
         // A capture replaces the background, so the person must be showing.
         self.visibility.force_visible();
         self.capture = Some(CaptureJob {
             start_at: now_ms + (delay_seconds.max(0.0) * 1000.0) as i64,
             frames: Capture::default(),
+            anyway,
         });
         self.capture_progress = CaptureProgress::CountingDown {
             seconds_left: delay_seconds.max(0.0),
@@ -301,13 +309,14 @@ impl Engine {
             };
             return false;
         }
-        if self.mask.coverage > EMPTY_ROOM {
+        if !job.anyway && self.mask.coverage > EMPTY_ROOM {
             // Someone is in the picture: throw away what was collected.
             job.frames.reset();
             if now_ms - job.start_at > CAPTURE_PATIENCE_MS {
                 self.capture = None;
-                self.capture_progress =
-                    CaptureProgress::Failed(String::from("someone was still in the picture"));
+                self.capture_progress = CaptureProgress::Failed(String::from(
+                    "something shaped like a person was still in the picture",
+                ));
             } else {
                 self.capture_progress = CaptureProgress::WaitingForEmptyRoom;
             }

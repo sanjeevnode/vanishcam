@@ -144,6 +144,10 @@ enum BackgroundAction {
         /// Seconds to wait before taking it
         #[arg(long, default_value_t = 5.0)]
         delay: f32,
+        /// Take the photo even if VanishCam thinks someone is in it. For a
+        /// room where it sees a person in a coat on a chair
+        #[arg(long)]
+        anyway: bool,
     },
     /// Show whether there is a photo and how well it still fits the room
     Status,
@@ -197,8 +201,8 @@ fn main() -> ExitCode {
         Command::Reappear => ask(Request::Trigger(String::from("reappear"))),
         Command::Toggle => ask(Request::Trigger(String::from("toggle"))),
         Command::Background {
-            action: BackgroundAction::Capture { delay },
-        } => background_capture(delay),
+            action: BackgroundAction::Capture { delay, anyway },
+        } => background_capture(delay, anyway),
         Command::Background {
             action: BackgroundAction::Status,
         } => background_status(),
@@ -515,11 +519,11 @@ fn background_status() -> anyhow::Result<ExitCode> {
     }
 }
 
-fn background_capture(delay: f32) -> anyhow::Result<ExitCode> {
+fn background_capture(delay: f32, anyway: bool) -> anyhow::Result<ExitCode> {
     if !(0.0..=120.0).contains(&delay) {
         anyhow::bail!("the delay must be between 0 and 120 seconds");
     }
-    match ipc::send(&Request::CaptureBackground { delay })? {
+    match ipc::send(&Request::CaptureBackground { delay, anyway })? {
         Some(Response::Done(_)) => {}
         Some(Response::Error(text)) => {
             eprintln!("vanishcam: {text}");
@@ -551,12 +555,13 @@ fn background_capture(delay: f32) -> anyhow::Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             "failed" => {
-                println!(
-                    "The photo was not taken: {}.",
-                    status
-                        .capture_problem
-                        .unwrap_or_else(|| String::from("no reason was given"))
-                );
+                let reason = status
+                    .capture_problem
+                    .unwrap_or_else(|| String::from("no reason was given"));
+                println!("The photo was not taken: {reason}.");
+                if reason.contains("shaped like a person") {
+                    println!("If the picture really was empty, `vanishcam background capture --anyway` takes the photo regardless.");
+                }
                 return Ok(ExitCode::FAILURE);
             }
             _ => String::new(),

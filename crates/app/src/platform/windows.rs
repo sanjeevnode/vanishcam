@@ -1180,7 +1180,10 @@ unsafe fn run_end_to_end(person: &str, empty_room: &str) -> anyhow::Result<()> {
         })?;
         println!("  Empty room    its picture reaches the camera");
 
-        request(Request::CaptureBackground { delay: 0.0 })?;
+        request(Request::CaptureBackground {
+            delay: 0.0,
+            anyway: false,
+        })?;
         let status = watcher.watch_until(25, "the background capture", |status, _| {
             status.capture == "done" || status.capture == "failed"
         })?;

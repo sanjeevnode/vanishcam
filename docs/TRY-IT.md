@@ -73,6 +73,9 @@ moves or the light changes a lot; `vanishcam status` says "needs recapture"
 when the room no longer looks like the photo.
 
   .\vanishcam background capture --delay 10     more time to get out
+  .\vanishcam background capture --anyway       take it even if VanishCam
+                                                thinks someone is in it: it
+                                                can mistake a coat on a chair
   .\vanishcam background clear                  throw the photo away
 
 

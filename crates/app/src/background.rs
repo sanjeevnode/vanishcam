@@ -130,6 +130,13 @@ fn desk_wanted() -> DeskWanted {
 }
 
 pub fn run() -> anyhow::Result<ExitCode> {
+    // The background program has nowhere to print. If any part of it fails
+    // outright, leave the reason in the log before it stops.
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |failure| {
+        log!("FAILED and must stop: {failure}");
+        print(failure);
+    }));
     let listener = ipc::listen()
         .context("could not start listening for commands (is VanishCam already running?)")?;
     log!(
@@ -183,7 +190,9 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 "toggle" => done(pipeline.ask(Command::Trigger(Trigger::Toggle))),
                 other => Response::Error(format!("unknown trigger `{other}`")),
             },
-            Request::CaptureBackground { delay } => done(pipeline.ask(Command::Capture { delay })),
+            Request::CaptureBackground { delay, anyway } => {
+                done(pipeline.ask(Command::Capture { delay, anyway }))
+            }
             Request::ClearBackground => done(pipeline.ask(Command::ClearBackground)),
             Request::SettingsChanged => {
                 let answer = pipeline.ask(Command::SettingsChanged);
