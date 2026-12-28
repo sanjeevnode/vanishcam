@@ -45,14 +45,18 @@ pub struct Camera {
     camera: IMFVirtualCamera,
 }
 
-fn explain(error: windows::core::Error) -> anyhow::Error {
+/// Turns a Windows error into something a person can act on. `step` says
+/// which call failed.
+fn explain(step: &str, error: windows::core::Error) -> anyhow::Error {
     let code = error.code();
     if code == E_ACCESSDENIED {
-        anyhow!("Windows refused to create the camera (access denied). The camera part must sit in a folder the Windows camera service can read; `vanishcam camera install` puts it there. [{code:?}]")
+        anyhow!(
+            "Windows refused while {step} (access denied). Either camera access is switched off in Windows Settings (Privacy & security, Camera, including \"Let desktop apps access your camera\"), or the Windows camera service cannot read the camera part; `vanishcam camera install` puts it where it can. [{code:?}]"
+        )
     } else if code == REGDB_E_CLASSNOTREG {
-        anyhow!("the camera part is not registered. Run `vanishcam camera install`. [{code:?}]")
+        anyhow!("the camera part is not registered ({step}). Run `vanishcam camera install`. [{code:?}]")
     } else {
-        anyhow!("{} [{code:?}]", error.message())
+        anyhow!("{} ({step}) [{code:?}]", error.message())
     }
 }
 
@@ -73,8 +77,10 @@ impl Camera {
                 &HSTRING::from(CLSID),
                 None,
             )
-            .map_err(explain)?;
-            camera.Start(None).map_err(explain)?;
+            .map_err(|e| explain("creating the camera", e))?;
+            camera
+                .Start(None)
+                .map_err(|e| explain("starting the camera", e))?;
             Ok(Camera { camera })
         }
     }
