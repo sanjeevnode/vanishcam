@@ -3,6 +3,7 @@
 //! * `fetch` downloads the pinned MediaPipe library, the model files and the
 //!   test photo into `vendor/`, checking each against a known SHA-256.
 //! * `dist` builds the release and assembles `dist/vanishcam/`.
+//! * `version` prints the version the next release gets.
 
 use std::fs;
 use std::io::Read;
@@ -79,14 +80,18 @@ const FILES: &[Download] = &[
 ];
 
 fn main() -> Result<()> {
-    let task = std::env::args().nth(1).unwrap_or_default();
+    let mut args = std::env::args().skip(1);
+    let task = args.next().unwrap_or_default();
     match task.as_str() {
         "fetch" => fetch(),
         "dist" => dist(),
+        "version" => version(args.any(|arg| arg == "--dev")),
         _ => {
-            eprintln!("usage: cargo xtask <fetch|dist>");
-            eprintln!("  fetch   download MediaPipe {MEDIAPIPE_VERSION}, the models and the test photo into vendor/");
-            eprintln!("  dist    build the release and assemble dist/vanishcam/");
+            eprintln!("usage: cargo xtask <fetch|dist|version>");
+            eprintln!("  fetch            download MediaPipe {MEDIAPIPE_VERSION}, the models and the test photo into vendor/");
+            eprintln!("  dist             build the release and assemble dist/vanishcam/");
+            eprintln!("  version          print the version the next release gets");
+            eprintln!("  version --dev    the same, marked as a development build of this commit");
             std::process::exit(2);
         }
     }
@@ -267,6 +272,15 @@ fn dist() -> Result<()> {
     }
     fs::copy(root.join("LICENSE"), out.join("LICENSE.txt"))?;
     fs::copy(root.join("docs").join("TRY-IT.md"), out.join("README.txt"))?;
+    // The same number `vanishcam --version` prints.
+    let built = std::env::var("VANISHCAM_VERSION")
+        .ok()
+        .filter(|v| !v.is_empty());
+    let built = match built {
+        Some(version) => version,
+        None => base_version(&root)?.to_string(),
+    };
+    fs::write(out.join("VERSION.txt"), format!("{built}\n"))?;
     println!("Release folder: {}", out.display());
     for entry in fs::read_dir(&out)? {
         let entry = entry?;
@@ -277,4 +291,209 @@ fn dist() -> Result<()> {
         );
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------ versions
+
+/// A release number: major.minor.patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Version {
+    major: u64,
+    minor: u64,
+    patch: u64,
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+impl Version {
+    /// Reads `1.2.3`, or `v1.2.3` as release tags are written. Anything else,
+    /// including a tag with extra words after the number, is not a release.
+    fn parse(text: &str) -> Option<Version> {
+        let text = text.trim();
+        let text = text.strip_prefix('v').unwrap_or(text);
+        let mut parts = text.split('.');
+        let version = Version {
+            major: parts.next()?.parse().ok()?,
+            minor: parts.next()?.parse().ok()?,
+            patch: parts.next()?.parse().ok()?,
+        };
+        parts.next().is_none().then_some(version)
+    }
+}
+
+/// The version the next release gets.
+///
+/// `base` is the version written in `Cargo.toml`; `released` are the versions
+/// that already have a tag. Each release is one patch past the newest release
+/// of the same major.minor line. The first release of a line is the base
+/// itself. So releases number themselves, and a new line is started by hand,
+/// by raising the version in `Cargo.toml`.
+fn next_version(base: Version, released: &[Version]) -> Version {
+    let newest = released
+        .iter()
+        .filter(|v| v.major == base.major && v.minor == base.minor)
+        .max();
+    match newest {
+        Some(newest) if *newest >= base => Version {
+            patch: newest.patch + 1,
+            ..*newest
+        },
+        _ => base,
+    }
+}
+
+/// The version written under `[workspace.package]` in the root `Cargo.toml`.
+fn base_version(root: &Path) -> Result<Version> {
+    let manifest = fs::read_to_string(root.join("Cargo.toml"))?;
+    let mut in_section = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_section = line == "[workspace.package]";
+        } else if in_section {
+            if let Some(value) = line.strip_prefix("version") {
+                let value = value
+                    .trim_start()
+                    .strip_prefix('=')
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches('"');
+                return Version::parse(value).with_context(|| {
+                    format!("`{value}` in Cargo.toml is not a version like 1.2.3")
+                });
+            }
+        }
+    }
+    bail!("Cargo.toml has no version under [workspace.package]")
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .context("could not run git")?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Prints the next release's version. With `dev`, marks it as a development
+/// build of the current commit, for builds that will not be released.
+fn version(dev: bool) -> Result<()> {
+    let root = root();
+    let base = base_version(&root)?;
+    let released: Vec<Version> = git(&root, &["tag", "--list", "v*"])?
+        .lines()
+        .filter_map(Version::parse)
+        .collect();
+    let next = next_version(base, &released);
+    if dev {
+        let commit = git(&root, &["rev-parse", "--short=7", "HEAD"])?;
+        println!("{next}-dev.{}", commit.trim());
+    } else {
+        println!("{next}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(text: &str) -> Version {
+        Version::parse(text).unwrap()
+    }
+
+    #[test]
+    fn versions_and_tags_are_read() {
+        assert_eq!(
+            v("0.1.0"),
+            Version {
+                major: 0,
+                minor: 1,
+                patch: 0
+            }
+        );
+        assert_eq!(
+            v("v12.3.45"),
+            Version {
+                major: 12,
+                minor: 3,
+                patch: 45
+            }
+        );
+        assert_eq!(
+            v(" v1.0.0\n"),
+            Version {
+                major: 1,
+                minor: 0,
+                patch: 0
+            }
+        );
+        for not_a_release in [
+            "",
+            "v1.2",
+            "1.2.3.4",
+            "v1.2.3-dev.abc",
+            "vanishcam",
+            "v1.x.0",
+        ] {
+            assert_eq!(Version::parse(not_a_release), None, "{not_a_release}");
+        }
+    }
+
+    #[test]
+    fn the_first_release_is_the_version_in_cargo_toml() {
+        assert_eq!(next_version(v("0.1.0"), &[]), v("0.1.0"));
+    }
+
+    #[test]
+    fn each_release_is_one_patch_past_the_last() {
+        assert_eq!(next_version(v("0.1.0"), &[v("0.1.0")]), v("0.1.1"));
+        assert_eq!(
+            next_version(v("0.1.0"), &[v("0.1.0"), v("0.1.1"), v("0.1.2")]),
+            v("0.1.3")
+        );
+        // Tags are not listed in order.
+        assert_eq!(
+            next_version(v("0.1.0"), &[v("0.1.9"), v("0.1.10"), v("0.1.2")]),
+            v("0.1.11")
+        );
+    }
+
+    #[test]
+    fn raising_the_version_in_cargo_toml_starts_a_new_line() {
+        let released = [v("0.1.0"), v("0.1.7")];
+        assert_eq!(next_version(v("0.2.0"), &released), v("0.2.0"));
+        assert_eq!(next_version(v("1.0.0"), &released), v("1.0.0"));
+        // And releases of other lines are left alone.
+        assert_eq!(
+            next_version(v("0.2.0"), &[v("0.1.7"), v("0.2.0"), v("0.3.4")]),
+            v("0.2.1")
+        );
+    }
+
+    #[test]
+    fn a_base_ahead_of_the_last_release_wins() {
+        assert_eq!(next_version(v("0.1.5"), &[v("0.1.2")]), v("0.1.5"));
+        assert_eq!(next_version(v("0.1.5"), &[v("0.1.5")]), v("0.1.6"));
+    }
+
+    #[test]
+    fn the_workspace_version_is_found() {
+        assert_eq!(
+            base_version(&root()).unwrap().to_string(),
+            env!("CARGO_PKG_VERSION")
+        );
+    }
 }

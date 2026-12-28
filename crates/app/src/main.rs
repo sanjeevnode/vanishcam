@@ -18,7 +18,7 @@ use clap::{Parser, Subcommand};
 use ipc::{Request, Response, Status};
 
 #[derive(Parser)]
-#[command(name = "vanishcam", version, about = "Disappear from your camera with a gesture.", long_about = None, disable_help_subcommand = true)]
+#[command(name = "vanishcam", version = vanishcam_camera_link::VERSION, about = "Disappear from your camera with a gesture.", long_about = None, disable_help_subcommand = true)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

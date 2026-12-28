@@ -17,6 +17,16 @@ pub mod registration;
 
 use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 
+/// The version of this build.
+///
+/// A release build sets `VANISHCAM_VERSION` (see `cargo xtask version`), so
+/// every release gets its own number without the source files changing.
+/// Without it, the version written in `Cargo.toml` is used.
+pub const VERSION: &str = match option_env!("VANISHCAM_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// The name apps show in their camera list.
 pub const CAMERA_NAME: &str = "VanishCam";
 
@@ -43,7 +53,8 @@ pub const HEADER_BYTES: usize = 4096;
 pub const MAPPING_BYTES: usize = HEADER_BYTES + FRAME_BYTES;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"VCAM");
-pub const VERSION: u32 = 1;
+/// Version of the shared-memory layout. Both sides must agree on it.
+pub const LAYOUT_VERSION: u32 = 1;
 
 /// Times are in units of 100 nanoseconds, the unit Media Foundation uses.
 pub const SECOND: i64 = 10_000_000;
@@ -137,7 +148,7 @@ impl Link {
         if h.magic.load(Ordering::SeqCst) == MAGIC {
             return;
         }
-        h.version.store(VERSION, Ordering::SeqCst);
+        h.version.store(LAYOUT_VERSION, Ordering::SeqCst);
         h.width.store(WIDTH, Ordering::SeqCst);
         h.height.store(HEIGHT, Ordering::SeqCst);
         h.frame_bytes.store(FRAME_BYTES as u32, Ordering::SeqCst);
@@ -148,7 +159,7 @@ impl Link {
     pub fn is_compatible(&self) -> bool {
         let h = self.header();
         h.magic.load(Ordering::SeqCst) == MAGIC
-            && h.version.load(Ordering::SeqCst) == VERSION
+            && h.version.load(Ordering::SeqCst) == LAYOUT_VERSION
             && h.width.load(Ordering::SeqCst) == WIDTH
             && h.height.load(Ordering::SeqCst) == HEIGHT
             && h.frame_bytes.load(Ordering::SeqCst) as usize == FRAME_BYTES

@@ -19,7 +19,19 @@ VanishCam is a small Windows 11 program that sits between your webcam and your m
 | `vanishcam stop` | Stops it. The camera goes from camera lists |
 | `vanishcam camera uninstall` | Removes the camera from Windows |
 
-To try a build, download `vanishcam-windows-x64` from the latest run under [Actions](https://github.com/sanjeevnode/vanishcam/actions) and follow the `README.txt` inside.
+## Download
+
+Get the newest zip from [Releases](https://github.com/sanjeevnode/vanishcam/releases/latest). Right-click it, choose Properties, tick **Unblock**, then unzip it and follow the `README.txt` inside. Each release lists the SHA-256 of its zip.
+
+You need Windows 11, with camera access switched on in Settings, Privacy & security, Camera.
+
+## Versions
+
+Releases number themselves. Every push to `main` that passes all checks, including the camera run on Windows, is released as the next patch version: `v0.1.0`, `v0.1.1`, `v0.1.2` and so on. The number is worked out from the release tags and built into the program, so `vanishcam --version` matches the release it came from. The source files are not changed for a release.
+
+To start a new line, such as `0.2.0` or `1.0.0`, raise `version` under `[workspace.package]` in `Cargo.toml`. The next release is then exactly that version, and patch numbers carry on from there.
+
+Builds of branches and pull requests are not released. They are marked as development builds of their commit, such as `0.1.3-dev.1a2b3c4`, and can be downloaded from the run under [Actions](https://github.com/sanjeevnode/vanishcam/actions).
 
 ## How it is put together
 
@@ -43,6 +55,7 @@ You need [Rust](https://rustup.rs). On Linux, also `libegl1` and `libgles2` for 
 cargo xtask fetch        # MediaPipe 0.10.33, the models and the test photo, each checked against a known SHA-256
 cargo test --workspace
 cargo xtask dist         # Windows only: builds the release folder in dist/vanishcam
+cargo xtask version      # the version the next release gets
 ```
 
 The engine and the bindings build and test on Linux. On every push, GitHub's Windows machine also installs the camera, starts it, and reads frames from it the way an app would.
