@@ -229,6 +229,8 @@ impl Wanted {
 
 /// How long to wait before trying a webcam again after it failed to open.
 const RETRY_SOURCE: Duration = Duration::from_secs(2);
+/// A webcam that sends nothing for this long is treated as gone.
+const QUIET_FOR: Duration = Duration::from_secs(3);
 
 struct Pipeline {
     stop: Arc<AtomicBool>,
@@ -258,6 +260,8 @@ struct Pipeline {
     source: Option<Box<dyn FrameSource>>,
     source_problem: Option<String>,
     retry_source_at: Instant,
+    /// When the source last gave a picture, or was opened.
+    last_picture_at: Instant,
 
     live_rgb: Vec<u8>,
     out_rgb: Vec<u8>,
@@ -314,6 +318,7 @@ impl Pipeline {
             source: None,
             source_problem: None,
             retry_source_at: now,
+            last_picture_at: now,
             live_rgb: vec![0; RGB_BYTES],
             out_rgb: vec![0; RGB_BYTES],
             frame: vec![0; FRAME_BYTES],
@@ -532,6 +537,7 @@ impl Pipeline {
         match opened {
             Ok(source) => {
                 log!("picture source opened: {}", source.name());
+                self.last_picture_at = Instant::now();
                 self.source = Some(source);
                 self.source_problem = None;
             }
@@ -638,6 +644,7 @@ impl Pipeline {
         match source.next(Duration::from_millis(250), &mut self.live_rgb) {
             Ok(true) => {
                 let began = Instant::now();
+                self.last_picture_at = began;
                 let now_ms = self.now_ms();
                 self.follow_gesture(now_ms, capturing, recording);
                 let engine = self.engine.as_mut().expect("checked above");
@@ -678,8 +685,15 @@ impl Pipeline {
                 }
             }
             Ok(false) => {
-                // The webcam is slow. Keep the last picture fresh meanwhile.
-                if self.have_frame && watched {
+                if self.last_picture_at.elapsed() > QUIET_FOR {
+                    // A webcam that has gone quiet is treated as gone, so the
+                    // picture does not stay frozen with no word of why.
+                    self.source_failed(String::from(
+                        "the webcam has sent no picture for three seconds",
+                    ));
+                    self.show_fallback(watched);
+                } else if self.have_frame && watched {
+                    // The webcam is slow. Keep the last picture fresh meanwhile.
                     self.link.write(&self.frame, clock::now());
                 }
             }

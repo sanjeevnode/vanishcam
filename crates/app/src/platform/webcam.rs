@@ -188,6 +188,19 @@ unsafe fn open(wanted: &str, include_ours: bool) -> anyhow::Result<Reader> {
         }
         if let Some((native, _)) = &best {
             let _ = reader.SetCurrentMediaType(STREAM, None, native);
+            // For the log: which of the webcam's own formats was chosen.
+            let size = native.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
+            let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(0);
+            let kind = native
+                .GetGUID(&MF_MT_SUBTYPE)
+                .map(|kind| four_letters(kind.data1))
+                .unwrap_or_default();
+            log!(
+                "webcam \"{name}\": taking its {kind} format, {}x{} at {:.0} a second",
+                size >> 32,
+                size as u32,
+                (rate >> 32) as f32 / (rate as u32).max(1) as f32
+            );
         }
 
         // Ask for plain BGRA pixels at that size.
@@ -202,37 +215,77 @@ unsafe fn open(wanted: &str, include_ours: bool) -> anyhow::Result<Reader> {
         reader
             .SetCurrentMediaType(STREAM, None, &wanted_type)
             .map_err(|e| {
-                anyhow!(
-                    "the webcam \"{name}\" offers no format VanishCam can read: {}",
-                    e.message()
-                )
+                if is_in_use(&e) {
+                    in_use_or(&name, e)
+                } else {
+                    anyhow!(
+                        "the webcam \"{name}\" offers no format VanishCam can read: {} [{:?}]",
+                        e.message(),
+                        e.code()
+                    )
+                }
             })?;
 
-        let current = reader.GetCurrentMediaType(STREAM)?;
-        let size = current.GetUINT64(&MF_MT_FRAME_SIZE)?;
-        let (width, height) = ((size >> 32) as usize, size as u32 as usize);
-        let stride = current
-            .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-            .map(|s| s as i32)
-            .unwrap_or((width * 4) as i32);
-        log!("webcam \"{name}\" opened at {width}x{height}");
-        Ok(Reader {
+        let mut opened = Reader {
             reader,
             source,
             name,
-            width,
-            height,
-            stride,
-        })
+            width: 0,
+            height: 0,
+            stride: 0,
+        };
+        opened.measure()?;
+        log!(
+            "webcam \"{}\" opened, read as {}x{}",
+            opened.name,
+            opened.width,
+            opened.height
+        );
+        Ok(opened)
     }
+}
+
+/// A format's four-letter name, such as MJPG or NV12, from its number.
+fn four_letters(code: u32) -> String {
+    let letters = code.to_le_bytes();
+    if letters.iter().all(|letter| letter.is_ascii_graphic()) {
+        String::from_utf8_lossy(&letters).into_owned()
+    } else {
+        format!("number {code}")
+    }
+}
+
+impl Reader {
+    /// Reads the size of the pictures now being delivered. A webcam can
+    /// change it while running.
+    unsafe fn measure(&mut self) -> anyhow::Result<()> {
+        unsafe {
+            let current = self.reader.GetCurrentMediaType(STREAM)?;
+            let size = current.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            self.width = (size >> 32) as usize;
+            self.height = size as u32 as usize;
+            self.stride = current
+                .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+                .map(|stride| stride as i32)
+                .unwrap_or((self.width * 4) as i32);
+            if self.width == 0 || self.height == 0 {
+                bail!("the webcam \"{}\" gave a picture with no size", self.name);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// True for the errors Windows gives when another app has the webcam.
+fn is_in_use(error: &windows::core::Error) -> bool {
+    error.code() == MF_E_HW_MFT_FAILED_START_STREAMING
+        || error.code() == MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED
 }
 
 /// Windows reports a webcam another app is using with an error that reads
 /// like a hardware fault. Say what it means.
 fn in_use_or(name: &str, error: windows::core::Error) -> anyhow::Error {
-    if error.code() == MF_E_HW_MFT_FAILED_START_STREAMING
-        || error.code() == MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED
-    {
+    if is_in_use(&error) {
         anyhow!("another app is using the webcam \"{name}\". In that app, choose the VanishCam camera instead, so VanishCam can have the webcam.")
     } else {
         anyhow!(
@@ -244,7 +297,7 @@ fn in_use_or(name: &str, error: windows::core::Error) -> anyhow::Error {
 }
 
 /// Reads one frame into `out`. `Ok(false)` when the webcam had none ready.
-unsafe fn read(reader: &Reader, out: &mut [u8]) -> anyhow::Result<bool> {
+unsafe fn read(reader: &mut Reader, out: &mut [u8]) -> anyhow::Result<bool> {
     unsafe {
         let mut flags = 0u32;
         let mut sample = None;
@@ -256,18 +309,50 @@ unsafe fn read(reader: &Reader, out: &mut [u8]) -> anyhow::Result<bool> {
         {
             bail!("the webcam \"{}\" stopped sending pictures", reader.name);
         }
+        // The size of the pictures changed: measure again before reading
+        // one, or rows would be read that are not there.
+        let changed = MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32
+            | MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED.0 as u32;
+        if flags & changed != 0 {
+            reader.measure()?;
+            log!(
+                "webcam \"{}\" changed its picture to {}x{}",
+                reader.name,
+                reader.width,
+                reader.height
+            );
+        }
         let Some(sample) = sample else {
             return Ok(false);
         };
         let buffer = sample.ConvertToContiguousBuffer()?;
         let (width, height) = (reader.width, reader.height);
 
-        if let Ok(rows) = buffer.cast::<IMF2DBuffer>() {
-            // This buffer knows its own row order.
-            let mut scanline = core::ptr::null_mut();
+        if let Ok(rows) = buffer.cast::<IMF2DBuffer2>() {
+            // This buffer knows its own row order, and where it begins and
+            // ends, so every row to be read can be checked against it.
+            let mut scanline = core::ptr::null_mut::<u8>();
             let mut pitch = 0i32;
-            rows.Lock2D(&mut scanline, &mut pitch)?;
-            if !scanline.is_null() && pitch.unsigned_abs() as usize >= width * 4 {
+            let mut start = core::ptr::null_mut::<u8>();
+            let mut length = 0u32;
+            rows.Lock2DSize(
+                MF2DBuffer_LockFlags_Read,
+                &mut scanline,
+                &mut pitch,
+                &mut start,
+                &mut length,
+            )?;
+            let row = pitch.unsigned_abs() as usize;
+            let fits = !scanline.is_null() && !start.is_null() && row >= width * 4 && {
+                let top = scanline as usize;
+                let (first, end) = if pitch >= 0 {
+                    (top, top + row * (height - 1) + width * 4)
+                } else {
+                    (top.saturating_sub(row * (height - 1)), top + width * 4)
+                };
+                first >= start as usize && end <= start as usize + length as usize
+            };
+            if fits {
                 fit_bgra_into(out, scanline, pitch as isize, width, height);
             }
             rows.Unlock2D()?;
@@ -303,7 +388,7 @@ fn capture(
 ) {
     let result = (|| -> anyhow::Result<()> {
         let _media_foundation = MediaFoundation::start()?;
-        let reader = match unsafe { open(&wanted, include_ours) } {
+        let mut reader = match unsafe { open(&wanted, include_ours) } {
             Ok(reader) => {
                 let _ = opened.send(Ok(reader.name.clone()));
                 reader
@@ -316,7 +401,7 @@ fn capture(
         let mut frame = vec![0u8; RGB_BYTES];
         let mut outcome = Ok(());
         while !shared.stop.load(Ordering::SeqCst) {
-            match unsafe { read(&reader, &mut frame) } {
+            match unsafe { read(&mut reader, &mut frame) } {
                 Ok(true) => {
                     let mut slot = shared.slot.lock().unwrap_or_else(|p| p.into_inner());
                     std::mem::swap(&mut slot.rgb, &mut frame);
@@ -416,8 +501,20 @@ impl FrameSource for Webcam {
 impl Drop for Webcam {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // The thread stops at its next picture. A webcam that has stalled
+        // may never send one, and VanishCam must not hang on it: wait a
+        // little, then leave the thread to finish in its own time.
+        let patience = std::time::Instant::now() + Duration::from_secs(2);
+        while !thread.is_finished() && std::time::Instant::now() < patience {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if thread.is_finished() {
             let _ = thread.join();
+        } else {
+            log!("webcam \"{}\" did not let go within two seconds", self.name);
         }
     }
 }
