@@ -41,6 +41,22 @@ pub fn ready_to_start() -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn open_webcam(_name: &str) -> anyhow::Result<Box<dyn crate::source::FrameSource>> {
+    anyhow::bail!("there are no webcams here: VanishCam reads webcams on Windows 11 only")
+}
+
+pub fn webcams() -> anyhow::Result<Vec<String>> {
+    Ok(Vec::new())
+}
+
+pub fn end_to_end(_person: &Path) -> anyhow::Result<ExitCode> {
+    anyhow::bail!(WINDOWS_ONLY)
+}
+
+pub fn webcam_test() -> anyhow::Result<ExitCode> {
+    anyhow::bail!(WINDOWS_ONLY)
+}
+
 pub fn spawn_background() -> anyhow::Result<()> {
     Command::new(std::env::current_exe()?)
         .arg("__background")

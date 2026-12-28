@@ -184,9 +184,36 @@ pub fn placeholder_nv12(out: &mut [u8], width: usize, height: usize, tick: u64) 
     }
 }
 
+/// True when the picture is the plain card of [`placeholder_nv12`]: dark all
+/// over except for the one bar across the middle.
+pub fn looks_like_placeholder(nv12: &[u8], width: usize, height: usize) -> bool {
+    if nv12.len() < nv12_len(width, height) {
+        return false;
+    }
+    // A scatter of points above and below the bar.
+    let rows = [height / 10, height / 4, height * 3 / 4, height * 9 / 10];
+    rows.iter().all(|&y| {
+        (0..16).all(|i| {
+            let x = width / 32 + i * width / 16;
+            nv12[y * width + x].abs_diff(28) <= 3
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_placeholder_is_recognised_and_other_pictures_are_not() {
+        let (w, h) = (1280, 720);
+        let mut frame = vec![0u8; nv12_len(w, h)];
+        placeholder_nv12(&mut frame, w, h, 17);
+        assert!(looks_like_placeholder(&frame, w, h));
+        frame[..w * h].fill(120);
+        assert!(!looks_like_placeholder(&frame, w, h));
+        assert!(!looks_like_placeholder(&frame[..100], w, h));
+    }
 
     #[test]
     fn primary_colours_convert_to_the_expected_values() {

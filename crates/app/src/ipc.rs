@@ -15,16 +15,36 @@ use serde::{Deserialize, Serialize};
 pub enum Request {
     Status,
     Stop,
+    /// "disappear", "reappear" or "toggle".
+    Trigger(String),
+    /// Capture the background after this many seconds.
+    CaptureBackground {
+        delay: f32,
+    },
+    /// Throw the saved background away.
+    ClearBackground,
+    /// The settings file changed; read it again.
+    SettingsChanged,
+    /// Read pictures from this file instead of the webcam, or "webcam" to go
+    /// back. For tests.
+    UseSource(String),
+    /// Show the test card for this many seconds; 0 ends it.
+    TestCard {
+        seconds: u32,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Response {
-    Status(Status),
+    Status(Box<Status>),
     Stopping,
+    /// The request was carried out; the text says what happened.
+    Done(String),
     Error(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Status {
     pub version: String,
     pub pid: u32,
@@ -33,12 +53,33 @@ pub struct Status {
     pub camera_listed: bool,
     /// Why the camera could not be created, if it could not.
     pub camera_error: Option<String>,
-    /// What the camera is showing.
+    /// Where the picture comes from: a webcam, a picture file or the test card.
     pub picture: String,
+    /// True when the camera shows the test card instead of a webcam.
+    pub test_card: bool,
     /// True while an app is pulling frames from the camera.
     pub watched: bool,
     pub frames_sent: u64,
     pub frames_shown: u64,
+    /// "visible", "disappearing", "invisible" or "reappearing".
+    pub visibility: String,
+    /// How much of the picture the person covers, 0 to 1.
+    pub person: f32,
+    /// "none", "good", "drifting" or "needs recapture".
+    pub background: String,
+    /// "idle", "counting down", "waiting for an empty room", "collecting",
+    /// "done" or "failed".
+    pub capture: String,
+    /// Seconds left of a countdown.
+    pub capture_seconds: f32,
+    /// Why the last capture failed.
+    pub capture_problem: Option<String>,
+    /// Frames per second being sent, while an app is watching.
+    pub fps: f32,
+    /// Milliseconds spent on one frame.
+    pub frame_ms: f32,
+    /// What is stopping the picture, if anything: no webcam, missing files.
+    pub problem: Option<String>,
 }
 
 /// One socket per user, so two people signed in at one PC don't collide.
@@ -87,6 +128,14 @@ pub fn send(request: &Request) -> io::Result<Option<Response>> {
         Err(error) if is_hang_up(&error) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The background program's status, if it is running.
+pub fn status() -> io::Result<Option<Status>> {
+    Ok(match send(&Request::Status)? {
+        Some(Response::Status(status)) => Some(*status),
+        _ => None,
+    })
 }
 
 fn is_hang_up(error: &io::Error) -> bool {

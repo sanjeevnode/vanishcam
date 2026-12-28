@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 vanishcam-camera-link = { path = "crates/camera-link" }
 vanishcam-engine = { path = "crates/engine" }
+vanishcam-mediapipe = { path = "crates/mediapipe" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 libloading = "0.9"

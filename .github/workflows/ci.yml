@@ -130,6 +130,29 @@ jobs:
       - name: "Camera: status"
         run: dist\vanishcam\vanishcam.exe status
 
+      # Build machines have no webcam, so the code that reads one is pointed
+      # at the VanishCam camera itself while it shows the test card: a known
+      # picture, which shows whether colours and the way up come out right.
+      - name: "Webcam reader: read a known picture"
+        run: dist\vanishcam\vanishcam.exe __webcamtest
+      # The whole thing, as a call would see it: a photo of a person stands in
+      # for the webcam, and the camera is watched the way an app watches it.
+      - name: "Vanish: capture a background, disappear and come back, seen through the camera"
+        run: dist\vanishcam\vanishcam.exe __e2e vendor\test\woman_hands.jpg
+      - name: "Vanish: status afterwards"
+        run: dist\vanishcam\vanishcam.exe status
+      - name: "Commands: settings and webcams"
+        shell: pwsh
+        run: |
+          dist\vanishcam\vanishcam.exe get
+          dist\vanishcam\vanishcam.exe set duration 1.5
+          dist\vanishcam\vanishcam.exe get duration
+          dist\vanishcam\vanishcam.exe set duration 1.2
+          # There is no webcam here; the command must say so, not crash.
+          dist\vanishcam\vanishcam.exe webcams
+          if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1) { exit 1 }
+          exit 0
+
       # Zoom, OBS and other older apps read cameras through DirectShow rather
       # than Media Foundation. ffmpeg reads the same way, so it stands in for
       # them. Reported, but not required: it needs a download.
@@ -144,8 +167,10 @@ jobs:
           ($listed -split "`n") | Select-String "video|VanishCam"
           $name = [regex]::Match($listed, '"(VanishCam[^"]*)"').Groups[1].Value
           if (-not $name) { Write-Host "DIRECTSHOW: VanishCam is NOT listed"; exit 1 }
-          Write-Host "--- reading 30 frames from `"$name`""
+          Write-Host "--- reading 30 frames of the test card from `"$name`""
+          dist\vanishcam\vanishcam.exe __testcard 120
           ffmpeg -hide_banner -loglevel error -f dshow -i "video=$name" -frames:v 30 -y dshow_%02d.png
+          dist\vanishcam\vanishcam.exe __testcard 0
           $last = Get-ChildItem dshow_*.png | Sort-Object Name | Select-Object -Last 1
           if (-not $last) { Write-Host "DIRECTSHOW: listed, but no frames came out"; exit 1 }
           Add-Type -AssemblyName System.Drawing

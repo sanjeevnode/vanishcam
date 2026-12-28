@@ -17,8 +17,10 @@ vanishcam-engine.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 interprocess.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 serde.workspace = true
 serde_json.workspace = true
+toml = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [

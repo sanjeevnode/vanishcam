@@ -272,6 +272,32 @@ fn dist() -> Result<()> {
     }
     fs::copy(root.join("LICENSE"), out.join("LICENSE.txt"))?;
     fs::copy(root.join("docs").join("TRY-IT.md"), out.join("README.txt"))?;
+    fs::copy(root.join("THIRD-PARTY.md"), out.join("THIRD-PARTY.txt"))?;
+
+    // The vision library and its models, where `vanishcam.exe` looks for
+    // them, with the licence they come under.
+    let vendor = root.join("vendor");
+    for file in [
+        "mediapipe/libmediapipe.dll",
+        "models/selfie_segmenter.tflite",
+        "models/hand_landmarker.task",
+        "models/face_landmarker.task",
+    ] {
+        let (from, to) = (vendor.join(file), out.join(file));
+        fs::create_dir_all(to.parent().expect("has a parent"))?;
+        fs::copy(&from, &to).with_context(|| {
+            format!(
+                "{} is missing. Run `cargo xtask fetch` first.",
+                from.display()
+            )
+        })?;
+    }
+    check_library_is_offline(&out.join("mediapipe").join("libmediapipe.dll"))?;
+    fs::create_dir_all(out.join("licenses"))?;
+    fs::copy(
+        root.join("licenses").join("MediaPipe-LICENSE.txt"),
+        out.join("licenses").join("MediaPipe-LICENSE.txt"),
+    )?;
     // The same number `vanishcam --version` prints.
     let built = std::env::var("VANISHCAM_VERSION")
         .ok()
@@ -282,13 +308,25 @@ fn dist() -> Result<()> {
     };
     fs::write(out.join("VERSION.txt"), format!("{built}\n"))?;
     println!("Release folder: {}", out.display());
-    for entry in fs::read_dir(&out)? {
-        let entry = entry?;
-        println!(
-            "  {:>10} bytes  {}",
-            entry.metadata()?.len(),
-            entry.file_name().to_string_lossy()
-        );
+    list_folder(&out, &out)
+}
+
+/// Prints every file under `folder` with its size.
+fn list_folder(folder: &Path, top: &Path) -> Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(folder)?.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|entry| entry.path());
+    for entry in entries {
+        let path = entry.path();
+        if path.is_dir() {
+            list_folder(&path, top)?;
+        } else {
+            let shown = path.strip_prefix(top).unwrap_or(&path);
+            println!(
+                "  {:>10} bytes  {}",
+                entry.metadata()?.len(),
+                shown.display()
+            );
+        }
     }
     Ok(())
 }

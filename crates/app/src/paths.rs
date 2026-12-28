@@ -9,7 +9,6 @@ fn env_dir(name: &str) -> Option<PathBuf> {
 }
 
 /// The folder this executable is in.
-#[cfg(windows)]
 pub fn exe_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -57,4 +56,15 @@ pub fn installed_camera_dir() -> PathBuf {
     env_dir("ProgramFiles")
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
         .join("VanishCam")
+}
+
+/// Where the vision library and models are: next to this executable in a
+/// release, or wherever `VANISHCAM_VENDOR` points when developing.
+pub fn vision_folder() -> PathBuf {
+    env_dir("VANISHCAM_VENDOR").unwrap_or_else(exe_dir)
+}
+
+/// The saved background, kept so it survives a restart.
+pub fn background_file() -> PathBuf {
+    user_dir().join("background.bin")
 }

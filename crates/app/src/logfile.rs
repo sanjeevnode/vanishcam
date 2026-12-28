@@ -23,8 +23,8 @@ pub fn write(message: std::fmt::Arguments<'_>) {
     let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) else {
         return;
     };
-    let now = vanishcam_camera_link::clock::now();
-    let _ = writeln!(file, "{now} pid={} | {message}", std::process::id());
+    let clock = vanishcam_camera_link::clock::time_of_day(vanishcam_camera_link::clock::now());
+    let _ = writeln!(file, "{clock}Z pid={} | {message}", std::process::id());
 }
 
 macro_rules! log {

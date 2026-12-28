@@ -4,20 +4,25 @@ Disappear from your camera with a gesture.
 
 VanishCam is a small Windows 11 program that sits between your webcam and your meeting app. Touch two fingers to your forehead and you dissolve into particles and are gone; the room stays. Do it again and you come back. Apps see it as a normal camera called "VanishCam". It runs in the background, is controlled from the terminal, and nothing leaves your PC.
 
-**Status: early.** The camera itself is being proven first. Today the "VanishCam" camera shows a moving test card. The webcam, the outline, the gestures and the effect come next.
+**Status: early, and usable.** The camera shows your webcam, and you can vanish and come back from the terminal. The hand gesture that triggers it comes next.
 
 ## What works now
 
 | | |
 |---|---|
-| `vanishcam start` | Starts the background program. The camera appears in camera lists as "VanishCam (Windows Virtual Camera)" and shows a test card. The first time, and after an update, it adds the camera to Windows, which asks for administrator permission once |
-| `vanishcam status` | What it is doing, and whether an app is using the camera |
+| `vanishcam start` | Starts the background program. The camera appears in camera lists as "VanishCam (Windows Virtual Camera)" and shows your webcam. The first time, and after an update, it adds the camera to Windows, which asks for administrator permission once |
+| `vanishcam background capture` | Takes the photo of your empty room that takes your place when you vanish. Counts down so you can step out, and waits if you are still in the picture |
+| `vanishcam disappear`, `reappear`, `toggle` | You dissolve into specks and are gone, or come back |
+| `vanishcam status` | What it is doing: the webcam, whether an app is using the camera, whether you are showing, how well the photo still fits the room, and the speed |
+| `vanishcam webcams`, `webcam <number or name>` | Lists the webcams and chooses one |
+| `vanishcam get`, `set <name> <value>` | Settings: how long the dissolve takes, how many specks, which way they drift, how far the mask reaches past your outline |
 | `vanishcam selftest` | Opens the camera the way an app would, in both formats it offers, and checks the picture |
 | `vanishcam doctor` | Checks that everything it needs is in place |
 | `vanishcam logs` | The end of the logs |
 | `vanishcam stop` | Stops it. The camera goes from camera lists |
-| `vanishcam camera install` | Adds or updates the camera by hand. `start` does this by itself when needed |
-| `vanishcam camera uninstall` | Removes the camera from Windows |
+| `vanishcam camera install`, `uninstall` | Adds, updates or removes the camera by hand. `start` adds it by itself when needed |
+
+The webcam is only switched on while an app is using the camera. If there is no picture to show, the camera shows a card that says why. While you are hidden, it never shows anything that could show you: if the webcam drops out, it shows the empty room.
 
 ## Download
 
@@ -39,7 +44,7 @@ Builds of branches and pull requests are not released. They are marked as develo
 crates/
   camera-link/     what the two sides agree on: names, sizes, the shared-memory layout
   camera-source/   the camera part: vanishcam_camera.dll, loaded by Windows' camera service
-  engine/          frames in, frames out; for now a test card
+  engine/          frames in, frames out: the outline, the saved background, the dissolve
   mediapipe/       Rust bindings to MediaPipe's C library: outline, hands, face
   app/             vanishcam.exe: the commands and the background program
 xtask/             chores: fetch MediaPipe and the models, assemble a release folder
@@ -58,7 +63,7 @@ cargo xtask dist         # Windows only: builds the release folder in dist/vanis
 cargo xtask version      # the version the next release gets
 ```
 
-The engine and the bindings build and test on Linux. On every push, GitHub's Windows machine also installs the camera, starts it, and reads frames from it the way an app would.
+The engine and the bindings build and test on Linux, where a photo stands in for the webcam. On every push, GitHub's Windows machine also installs the camera, starts it, and watches it the way an app would while a photo of a person vanishes and comes back.
 
 The camera only exists on Windows, but its code is type-checked from Linux:
 
@@ -74,7 +79,7 @@ It uses MediaPipe for vision, pinned to version **0.10.33** on purpose. From 0.1
 
 ## Thanks
 
-- [MediaPipe](https://github.com/google-ai-edge/mediapipe) (Apache 2.0) for the vision models and library.
+- [MediaPipe](https://github.com/google-ai-edge/mediapipe) (Apache 2.0) for the vision models and library. [THIRD-PARTY.md](THIRD-PARTY.md) lists everything a release carries.
 - Simon Mourier's [VCamSample](https://github.com/smourier/VCamSample) (MIT), the public sample for the Windows 11 virtual camera API, which the camera part follows in structure.
 
 ## Licence
