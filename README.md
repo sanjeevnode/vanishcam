@@ -4,7 +4,7 @@ Disappear from your camera with a gesture.
 
 VanishCam is a small Windows 11 program that sits between your webcam and your meeting app. Touch two fingers to your forehead and you dissolve into particles and are gone; the room stays. Do it again and you come back. Apps see it as a normal camera called "VanishCam". It runs in the background, is controlled from the terminal, and nothing leaves your PC.
 
-**Status: early, and usable.** The camera shows your webcam, and you vanish and come back with a gesture or from the terminal. The gestures are tested against a simulated hand and one real photo; they have yet to be tuned on real people in real rooms.
+**Status: early.** Everything below is built, and tested end to end on Linux and on a Windows build machine, where a photo of a person stands in for the webcam and vanishes from the real camera. It has not yet been tried with a real webcam and a real person: the gestures are tested against a simulated hand and one real photo, and have yet to be tuned on real people in real rooms.
 
 ## What works now
 
@@ -30,7 +30,7 @@ VanishCam is a small Windows 11 program that sits between your webcam and your m
 | `vanishcam stop` | Stops it. The camera goes from camera lists |
 | `vanishcam camera install`, `uninstall` | Adds, updates or removes the camera by hand. `start` adds it by itself when needed |
 
-The webcam is only switched on while an app is using the camera. If there is no picture to show, the camera shows a card that says why. While you are hidden, it never shows anything that could show you: if the webcam drops out, it shows the empty room.
+The webcam is only switched on while something needs it: an app using the camera, the dashboard's preview, or the photo of the room being taken. If there is no picture to show, the camera shows a card that says why. While you are hidden, it never shows anything that could show you: if the webcam drops out, it shows the empty room.
 
 ## Download
 
