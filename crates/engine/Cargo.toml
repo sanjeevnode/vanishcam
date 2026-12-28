@@ -1,0 +1,11 @@
+[package]
+name = "vanishcam-engine"
+description = "VanishCam's frame-in, frame-out engine. Knows nothing about commands, the dashboard or Windows."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+vanishcam-camera-link.workspace = true

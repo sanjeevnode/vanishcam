@@ -1,0 +1,885 @@
+//! The Windows 11 side: the virtual camera, the shared memory, installing the
+//! camera part, and checking that it all works.
+
+use std::fmt::Write as _;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Context};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, E_ACCESSDENIED, HANDLE,
+    REGDB_E_CLASSNOTREG, WAIT_OBJECT_0,
+};
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Com::{
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, INFINITE,
+};
+use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+use vanishcam_camera_link::mapping::Mapping;
+use vanishcam_camera_link::{
+    registration, CAMERA_DLL, CAMERA_NAME, CLSID, FRAME_BYTES, HEIGHT, WIDTH,
+};
+use vanishcam_engine::testcard;
+
+use crate::ipc::{self, Request, Response};
+use crate::paths;
+
+/// The first Windows build with `MFCreateVirtualCamera`: Windows 11.
+const FIRST_SUPPORTED_BUILD: u32 = 22000;
+
+// ---------------------------------------------------------------- the camera
+
+/// The "VanishCam" camera. It exists for as long as this value does.
+pub struct Camera {
+    camera: IMFVirtualCamera,
+}
+
+/// Turns a Windows error into something a person can act on. `step` says
+/// which call failed.
+fn explain(step: &str, error: windows::core::Error) -> anyhow::Error {
+    let code = error.code();
+    if code == E_ACCESSDENIED {
+        anyhow!(
+            "Windows refused while {step} (access denied). Either camera access is switched off in {CAMERA_SETTINGS} (both \"Camera access\" and \"Let desktop apps access your camera\" must be on), or the Windows camera service cannot read the camera part; `vanishcam camera install` puts it where it can. [{code:?}]"
+        )
+    } else if code == REGDB_E_CLASSNOTREG {
+        anyhow!("the camera part is not registered ({step}). Run `vanishcam camera install`. [{code:?}]")
+    } else {
+        anyhow!("{} ({step}) [{code:?}]", error.message())
+    }
+}
+
+impl Camera {
+    pub fn start() -> anyhow::Result<Camera> {
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED)
+                .ok()
+                .context("COM could not start")?;
+            MFStartup(MF_VERSION, MFSTARTUP_FULL).context("Media Foundation could not start")?;
+            let camera = MFCreateVirtualCamera(
+                MFVirtualCameraType_SoftwareCameraSource,
+                // Session: the camera goes when this program does.
+                MFVirtualCameraLifetime_Session,
+                // Current user: no administrator rights needed to run.
+                MFVirtualCameraAccess_CurrentUser,
+                &HSTRING::from(CAMERA_NAME),
+                &HSTRING::from(CLSID),
+                None,
+            )
+            .map_err(|e| explain("creating the camera", e))?;
+            camera
+                .Start(None)
+                .map_err(|e| explain("starting the camera", e))?;
+            Ok(Camera { camera })
+        }
+    }
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.camera.Remove();
+            let _ = MFShutdown();
+            CoUninitialize();
+        }
+    }
+}
+
+// --------------------------------------------------------- the shared memory
+
+/// The background program's end of the shared memory.
+pub struct FrameLink {
+    mapping: Option<Mapping>,
+}
+
+impl FrameLink {
+    pub fn new() -> FrameLink {
+        FrameLink { mapping: None }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.mapping.is_some()
+    }
+
+    /// Opens the memory once the camera part has created it. The error is
+    /// empty when the memory simply is not there yet.
+    pub fn open(&mut self) -> Result<(), String> {
+        match Mapping::open() {
+            Ok(mapping) if mapping.link().is_compatible() => {
+                self.mapping = Some(mapping);
+                Ok(())
+            }
+            Ok(_) => Err(String::from("it was made by a different version of the camera part; run `vanishcam camera install`")),
+            Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Err(String::new()),
+            Err(error) => Err(format!("{} [{:?}]", error.message(), error.code())),
+        }
+    }
+
+    pub fn is_watched(&self, now: i64) -> bool {
+        self.mapping
+            .as_ref()
+            .is_some_and(|m| m.link().is_watched(now))
+    }
+
+    pub fn frames_shown(&self) -> u64 {
+        self.mapping
+            .as_ref()
+            .map_or(0, |m| m.link().stats().frames_delivered)
+    }
+
+    pub fn write(&self, frame: &[u8], now: i64) {
+        if let Some(mapping) = &self.mapping {
+            mapping.link().write_frame(frame, now, std::process::id());
+        }
+    }
+}
+
+// ------------------------------------------------------------------ starting
+
+fn windows_build() -> Option<u32> {
+    let mut buffer = [0u16; 32];
+    let mut bytes = (buffer.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+            w!("CurrentBuildNumber"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let length = (bytes as usize / 2).min(buffer.len());
+    String::from_utf16_lossy(&buffer[..length])
+        .trim_end_matches('\0')
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Reads one of Windows' camera privacy switches for this user.
+/// `sub_key` is "" for "Camera access" as a whole, or "\\NonPackaged" for
+/// "Let desktop apps access your camera". `None` means the switch is not set.
+fn camera_consent(sub_key: &str) -> Option<String> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    let key = HSTRING::from(format!(
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\webcam{sub_key}"
+    ));
+    let mut buffer = [0u16; 32];
+    let mut bytes = (buffer.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &key,
+            w!("Value"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let length = (bytes as usize / 2).min(buffer.len());
+    Some(
+        String::from_utf16_lossy(&buffer[..length])
+            .trim_end_matches('\0')
+            .to_string(),
+    )
+}
+
+/// The name of the camera privacy switch that is off, if one is.
+fn camera_access_switched_off() -> Option<&'static str> {
+    if camera_consent("").as_deref() == Some("Deny") {
+        return Some("Camera access");
+    }
+    if camera_consent("\\NonPackaged").as_deref() == Some("Deny") {
+        return Some("Let desktop apps access your camera");
+    }
+    None
+}
+
+const CAMERA_SETTINGS: &str = "Windows Settings, Privacy & security, Camera";
+
+fn installed_dll() -> std::path::PathBuf {
+    paths::installed_camera_dir().join(CAMERA_DLL)
+}
+
+fn same_contents(a: &Path, b: &Path) -> bool {
+    match (std::fs::read(a), std::fs::read(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+pub fn ready_to_start() -> anyhow::Result<()> {
+    if let Some(build) = windows_build() {
+        if build < FIRST_SUPPORTED_BUILD {
+            bail!("VanishCam needs Windows 11. This is Windows build {build}; the camera feature arrived in build {FIRST_SUPPORTED_BUILD}.");
+        }
+    }
+    match registration::registered_path() {
+        Some(path) if Path::new(&path).exists() => {}
+        Some(path) => bail!("the VanishCam camera is registered at {path}, but that file is gone. Run `vanishcam camera install`."),
+        None => bail!(
+            "the VanishCam camera is not registered yet. Run `vanishcam camera install` first; it asks for administrator permission once."
+        ),
+    }
+    // Windows refuses to create a camera for a user whose camera access is off.
+    if let Some(switch) = camera_access_switched_off() {
+        bail!("\"{switch}\" is switched off for you in {CAMERA_SETTINGS}. Switch it on, then run `vanishcam start` again.");
+    }
+    Ok(())
+}
+
+pub fn spawn_background() -> anyhow::Result<()> {
+    Command::new(std::env::current_exe()?)
+        .arg("__background")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // No window, and not tied to the terminal that started it.
+        .creation_flags(CREATE_NO_WINDOW.0 | CREATE_NEW_PROCESS_GROUP.0)
+        .spawn()
+        .context("could not start the background program")?;
+    Ok(())
+}
+
+// ------------------------------------------------- installing the camera part
+
+fn is_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut size = 0u32;
+        let result = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            core::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        );
+        let _ = CloseHandle(token);
+        result.is_ok() && elevation.TokenIsElevated != 0
+    }
+}
+
+/// Runs `action` with administrator rights and prints what it reported.
+fn run_as_administrator(action: &str) -> anyhow::Result<ExitCode> {
+    let report =
+        std::env::temp_dir().join(format!("vanishcam-{}-{action}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&report);
+
+    let code = if is_elevated() {
+        elevated(action, &report)?
+    } else {
+        println!("Windows will ask for administrator permission.");
+        let exe = HSTRING::from(std::env::current_exe()?.as_os_str());
+        let arguments = HSTRING::from(format!("__elevated {action} \"{}\"", report.display()));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: core::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(exe.as_ptr()),
+            lpParameters: PCWSTR(arguments.as_ptr()),
+            nShow: SW_HIDE.0,
+            ..Default::default()
+        };
+        if let Err(error) = unsafe { ShellExecuteExW(&mut info) } {
+            if error.code() == ERROR_CANCELLED.to_hresult() {
+                println!("You said no to the administrator prompt. Nothing was changed.");
+                return Ok(ExitCode::FAILURE);
+            }
+            return Err(error).context("could not ask for administrator permission");
+        }
+        let mut exit = 1u32;
+        unsafe {
+            if WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0 {
+                let _ = GetExitCodeProcess(info.hProcess, &mut exit);
+            }
+            let _ = CloseHandle(info.hProcess);
+        }
+        if exit == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
+    };
+
+    match std::fs::read_to_string(&report) {
+        Ok(text) => print!("{text}"),
+        Err(_) => println!("The administrator step left no report, so it probably did not run."),
+    }
+    let _ = std::fs::remove_file(&report);
+    Ok(code)
+}
+
+fn stop_background_first() {
+    if let Ok(Some(_)) = ipc::send(&Request::Stop) {
+        println!("Stopping VanishCam first.");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while matches!(ipc::send(&Request::Status), Ok(Some(_))) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+pub fn camera_install() -> anyhow::Result<ExitCode> {
+    if !paths::bundled_camera_dll().exists() {
+        bail!(
+            "{} should be next to vanishcam.exe but is missing. Unzip the whole download.",
+            CAMERA_DLL
+        );
+    }
+    stop_background_first();
+    run_as_administrator("install")
+}
+
+pub fn camera_uninstall() -> anyhow::Result<ExitCode> {
+    stop_background_first();
+    run_as_administrator("uninstall")
+}
+
+pub fn camera_status() -> anyhow::Result<ExitCode> {
+    match registration::registered_path() {
+        None => {
+            println!("The VanishCam camera is not registered. Run `vanishcam camera install`.");
+            Ok(ExitCode::from(1))
+        }
+        Some(path) if !Path::new(&path).exists() => {
+            println!("The VanishCam camera is registered at {path}, but that file is gone. Run `vanishcam camera install`.");
+            Ok(ExitCode::from(1))
+        }
+        Some(path) => {
+            println!("The VanishCam camera is registered.");
+            println!("  Camera part   {path}");
+            let bundled = paths::bundled_camera_dll();
+            if bundled.exists() && !same_contents(&bundled, Path::new(&path)) {
+                println!("  It differs from the copy next to vanishcam.exe. Run `vanishcam camera install` to update it.");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// Stops Windows' camera services so the camera part's file can be replaced.
+/// They start again by themselves the next time an app opens a camera.
+fn stop_camera_services(report: &mut String) {
+    for service in ["FrameServerMonitor", "FrameServer"] {
+        let _ = Command::new("sc.exe")
+            .args(["stop", service])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let _ = writeln!(report, "Restarted Windows' camera service. An app that was using a camera may need its camera turned on again.");
+}
+
+fn install(report: &mut String) -> anyhow::Result<()> {
+    if let Some(build) = windows_build() {
+        if build < FIRST_SUPPORTED_BUILD {
+            bail!("VanishCam needs Windows 11. This is Windows build {build}.");
+        }
+    }
+    let source = paths::bundled_camera_dll();
+    if !source.exists() {
+        bail!("{} is missing next to vanishcam.exe.", source.display());
+    }
+    let folder = paths::installed_camera_dir();
+    let target = folder.join(CAMERA_DLL);
+    std::fs::create_dir_all(&folder)
+        .with_context(|| format!("could not create {}", folder.display()))?;
+
+    if target.exists() && same_contents(&source, &target) {
+        let _ = writeln!(
+            report,
+            "The camera part is already up to date: {}",
+            target.display()
+        );
+    } else {
+        if target.exists() {
+            // The camera service keeps the old file open.
+            stop_camera_services(report);
+        }
+        let mut copied = std::fs::copy(&source, &target);
+        for _ in 0..10 {
+            if copied.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            copied = std::fs::copy(&source, &target);
+        }
+        copied
+            .with_context(|| format!("could not copy the camera part to {}", target.display()))?;
+        let _ = writeln!(report, "Copied the camera part to {}", target.display());
+    }
+    // A downloaded file carries a "came from the internet" mark, and Windows
+    // can refuse to load it into the camera service. Remove the mark.
+    let _ = std::fs::remove_file(format!("{}:Zone.Identifier", target.display()));
+
+    // The camera part runs as the Local Service account (S-1-5-19) and writes
+    // its log here.
+    let logs = paths::machine_dir().join("logs");
+    std::fs::create_dir_all(&logs)
+        .with_context(|| format!("could not create {}", logs.display()))?;
+    let _ = Command::new("icacls.exe")
+        .arg(paths::machine_dir())
+        .args(["/grant", "*S-1-5-19:(OI)(CI)M", "/T", "/Q"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    registration::register(&target.display().to_string())
+        .map_err(|e| anyhow!("could not register the camera: {}", e.message()))?;
+    let _ = writeln!(
+        report,
+        "The VanishCam camera is registered. Start it with `vanishcam start`."
+    );
+    Ok(())
+}
+
+fn uninstall(report: &mut String) -> anyhow::Result<()> {
+    registration::unregister()
+        .map_err(|e| anyhow!("could not remove the registration: {}", e.message()))?;
+    let target = installed_dll();
+    if target.exists() {
+        stop_camera_services(report);
+        let mut removed = std::fs::remove_file(&target);
+        for _ in 0..10 {
+            if removed.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            removed = std::fs::remove_file(&target);
+        }
+        removed.with_context(|| format!("could not delete {}", target.display()))?;
+    }
+    let _ = std::fs::remove_dir(paths::installed_camera_dir());
+    let _ = writeln!(
+        report,
+        "The VanishCam camera is removed. Logs stay in {}.",
+        paths::machine_dir().display()
+    );
+    Ok(())
+}
+
+/// The part of `camera install` and `camera uninstall` that needs
+/// administrator rights. It writes what happened to `report`, because its own
+/// window is hidden.
+pub fn elevated(action: &str, report_path: &Path) -> anyhow::Result<ExitCode> {
+    let mut report = String::new();
+    let result = match action {
+        "install" => install(&mut report),
+        "uninstall" => uninstall(&mut report),
+        other => Err(anyhow!("unknown action `{other}`")),
+    };
+    let code = match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(report, "It did not work: {error:#}");
+            ExitCode::FAILURE
+        }
+    };
+    std::fs::write(report_path, report)
+        .with_context(|| format!("could not write {}", report_path.display()))?;
+    Ok(code)
+}
+
+// ----------------------------------------------------------------- self-test
+
+/// The two picture formats the camera offers.
+#[derive(Clone, Copy)]
+enum Format {
+    /// What the Windows camera stack prefers.
+    Nv12,
+    /// What some older apps ask for. The camera part converts to it.
+    Rgb32,
+}
+
+impl Format {
+    fn name(self) -> &'static str {
+        match self {
+            Format::Nv12 => "NV12",
+            Format::Rgb32 => "RGB32",
+        }
+    }
+}
+
+struct Reading {
+    cameras: Vec<String>,
+    format: String,
+    frames: u32,
+    seconds: f32,
+    test_cards: u32,
+    counters: Vec<u64>,
+}
+
+unsafe fn friendly_name(device: &IMFActivate) -> String {
+    let mut text = windows::core::PWSTR::null();
+    let mut length = 0u32;
+    if unsafe {
+        device.GetAllocatedString(
+            &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
+            &mut text,
+            &mut length,
+        )
+    }
+    .is_err()
+        || text.is_null()
+    {
+        return String::new();
+    }
+    let name = unsafe { text.to_string() }.unwrap_or_default();
+    unsafe { CoTaskMemFree(Some(text.0 as *const _)) };
+    name
+}
+
+/// Windows lists a virtual camera under its name plus a note of its own, as
+/// in "VanishCam (Windows Virtual Camera)". The note is Windows' wording and
+/// may be translated, so only the start of the name is compared.
+fn is_our_camera(listed: &str) -> bool {
+    listed == CAMERA_NAME || listed.starts_with(&format!("{CAMERA_NAME} ("))
+}
+
+/// Opens the VanishCam camera exactly as an app would, through Windows'
+/// camera service, and reads frames from it in the given format.
+unsafe fn read_camera(wanted: u32, format: Format) -> anyhow::Result<Reading> {
+    unsafe {
+        let mut attributes = None;
+        MFCreateAttributes(&mut attributes, 1)?;
+        let attributes = attributes.context("no attribute store")?;
+        attributes.SetGUID(
+            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+        )?;
+
+        let mut list: *mut Option<IMFActivate> = core::ptr::null_mut();
+        let mut count = 0u32;
+        MFEnumDeviceSources(&attributes, &mut list, &mut count)
+            .context("Windows could not list cameras")?;
+        let mut cameras = Vec::new();
+        let mut ours = None;
+        if !list.is_null() {
+            for slot in core::slice::from_raw_parts_mut(list, count as usize) {
+                if let Some(device) = slot.take() {
+                    let name = friendly_name(&device);
+                    if is_our_camera(&name) && ours.is_none() {
+                        ours = Some(device);
+                    }
+                    cameras.push(name);
+                }
+            }
+            CoTaskMemFree(Some(list as *const _));
+        }
+        let Some(device) = ours else {
+            bail!("Windows does not list a camera whose name starts with \"{CAMERA_NAME}\". It lists: {cameras:?}");
+        };
+
+        let source: IMFMediaSource = device
+            .ActivateObject()
+            .context("the camera could not be opened")?;
+        let reader = MFCreateSourceReaderFromMediaSource(&source, None)
+            .context("the camera could not be read")?;
+        let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+
+        let subtype = match format {
+            Format::Nv12 => MFVideoFormat_NV12,
+            Format::Rgb32 => MFVideoFormat_RGB32,
+        };
+        let asked = MFCreateMediaType()?;
+        asked.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        asked.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
+        reader
+            .SetCurrentMediaType(stream, None, &asked)
+            .with_context(|| format!("the camera does not offer {}", format.name()))?;
+        let current = reader.GetCurrentMediaType(stream)?;
+        let size = current.GetUINT64(&MF_MT_FRAME_SIZE)?;
+        let rate = current.GetUINT64(&MF_MT_FRAME_RATE)?;
+        let described = format!(
+            "{} {}x{} at {} frames per second",
+            format.name(),
+            size >> 32,
+            size as u32,
+            (rate >> 32) as u32 / (rate as u32).max(1)
+        );
+
+        let (w, h) = (WIDTH as usize, HEIGHT as usize);
+        let started = Instant::now();
+        let mut reading = Reading {
+            cameras,
+            format: described,
+            frames: 0,
+            seconds: 0.0,
+            test_cards: 0,
+            counters: Vec::new(),
+        };
+        while reading.frames < wanted && started.elapsed() < Duration::from_secs(15) {
+            let mut flags = 0u32;
+            let mut sample = None;
+            reader
+                .ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))
+                .context("reading a frame failed")?;
+            let Some(sample) = sample else { continue };
+            let buffer = sample.ConvertToContiguousBuffer()?;
+            let mut data = core::ptr::null_mut();
+            let mut length = 0u32;
+            buffer.Lock(&mut data, None, Some(&mut length))?;
+            let needed = match format {
+                Format::Nv12 => FRAME_BYTES,
+                Format::Rgb32 => w * h * 4,
+            };
+            if !data.is_null() && length as usize >= needed {
+                let pixels = core::slice::from_raw_parts(data, needed);
+                let (is_card, counter) = match format {
+                    Format::Nv12 => (
+                        testcard::looks_like_test_card(pixels, w, h),
+                        testcard::read_counter(pixels, w, h),
+                    ),
+                    Format::Rgb32 => {
+                        let luma = |x: usize, y: usize| testcard::bgra_luma(pixels, w * 4, x, y);
+                        (
+                            testcard::looks_like_test_card_by(luma, w, h),
+                            testcard::read_counter_by(luma, w, h),
+                        )
+                    }
+                };
+                if is_card {
+                    reading.test_cards += 1;
+                    reading.counters.push(counter);
+                }
+            }
+            buffer.Unlock()?;
+            reading.frames += 1;
+        }
+        reading.seconds = started.elapsed().as_secs_f32();
+        let _ = source.Shutdown();
+        Ok(reading)
+    }
+}
+
+/// Reads the camera in one format and prints what came back. True on a pass.
+fn selftest_in(format: Format) -> bool {
+    const WANTED: u32 = 60;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = unsafe {
+            let com = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let result = match MFStartup(MF_VERSION, MFSTARTUP_FULL) {
+                Ok(()) => {
+                    let result = read_camera(WANTED, format);
+                    let _ = MFShutdown();
+                    result
+                }
+                Err(error) => Err(anyhow!(
+                    "Media Foundation could not start: {}",
+                    error.message()
+                )),
+            };
+            if com.is_ok() {
+                CoUninitialize();
+            }
+            result
+        };
+        let _ = sender.send(result);
+    });
+
+    let reading = match receiver.recv_timeout(Duration::from_secs(30)) {
+        Ok(Ok(reading)) => reading,
+        Ok(Err(error)) => {
+            println!("  FAILED: {error:#}");
+            return false;
+        }
+        Err(_) => {
+            println!("  FAILED: the camera opened but gave no answer within 30 seconds.");
+            return false;
+        }
+    };
+
+    let rate = if reading.seconds > 0.0 {
+        reading.frames as f32 / reading.seconds
+    } else {
+        0.0
+    };
+    let moving = reading
+        .counters
+        .windows(2)
+        .filter(|pair| pair[1] > pair[0])
+        .count();
+    println!(
+        "  Listed        yes, among {} camera(s): {:?}",
+        reading.cameras.len(),
+        reading.cameras
+    );
+    println!("  Format        {}", reading.format);
+    println!(
+        "  Frames        {} in {:.1} s ({rate:.1} per second)",
+        reading.frames, reading.seconds
+    );
+    println!(
+        "  Test card     recognised in {} of {} frames",
+        reading.test_cards, reading.frames
+    );
+    println!("  Moving        the frame counter advanced {moving} times");
+
+    let enough_frames = reading.frames >= WANTED;
+    // The first frames can be the plain card, shown until VanishCam's own frames arrive.
+    let mostly_test_card = reading.test_cards * 10 >= reading.frames * 7;
+    if enough_frames && mostly_test_card && moving >= 5 {
+        println!("  PASSED");
+        return true;
+    }
+    if !enough_frames {
+        println!("  FAILED: the camera gave too few frames.");
+    } else if reading.test_cards == 0 {
+        println!(
+            "  FAILED: the camera works, but shows its plain card instead of VanishCam's picture. Frames are not getting across from the background program."
+        );
+    } else {
+        println!("  FAILED: the picture arrives only some of the time, or does not move.");
+    }
+    false
+}
+
+pub fn selftest() -> anyhow::Result<ExitCode> {
+    let mut passed = true;
+    for format in [Format::Nv12, Format::Rgb32] {
+        println!(
+            "Opening the {CAMERA_NAME} camera the way an app would, asking for {}...",
+            format.name()
+        );
+        passed &= selftest_in(format);
+        // Give the camera a moment to settle between readers.
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    if passed {
+        println!("PASSED: the camera shows VanishCam's picture in both formats.");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        println!("FAILED. `vanishcam logs` shows what both sides saw.");
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+// -------------------------------------------------------------------- doctor
+
+pub fn doctor() -> anyhow::Result<ExitCode> {
+    let mut problems = 0;
+    let mut check = |ok: bool, good: String, bad: String| {
+        if ok {
+            println!("  ok       {good}");
+        } else {
+            problems += 1;
+            println!("  PROBLEM  {bad}");
+        }
+    };
+
+    match windows_build() {
+        Some(build) => check(
+            build >= FIRST_SUPPORTED_BUILD,
+            format!("Windows build {build}"),
+            format!("Windows build {build} is too old. VanishCam needs Windows 11 (build {FIRST_SUPPORTED_BUILD} or later)."),
+        ),
+        None => check(false, String::new(), String::from("could not read the Windows build number.")),
+    }
+
+    let bundled = paths::bundled_camera_dll();
+    check(
+        bundled.exists(),
+        String::from("camera part found next to vanishcam.exe"),
+        format!(
+            "{} is missing. Unzip the whole download into one folder.",
+            bundled.display()
+        ),
+    );
+
+    match registration::registered_path() {
+        Some(path) => {
+            let exists = Path::new(&path).exists();
+            check(exists, format!("camera registered at {path}"), format!("camera registered at {path}, but the file is gone. Run `vanishcam camera install`."));
+            if exists && bundled.exists() {
+                check(
+                    same_contents(&bundled, Path::new(&path)),
+                    String::from("registered camera part matches this download"),
+                    String::from("the registered camera part is a different version. Run `vanishcam camera install` to update it."),
+                );
+            }
+        }
+        None => check(
+            false,
+            String::new(),
+            String::from("the camera is not registered. Run `vanishcam camera install`."),
+        ),
+    }
+
+    match camera_access_switched_off() {
+        Some(switch) => check(
+            false,
+            String::new(),
+            format!("\"{switch}\" is switched off for you in {CAMERA_SETTINGS}. Windows will refuse to create the camera until it is on."),
+        ),
+        None => check(true, String::from("camera access is allowed in Windows Settings"), String::new()),
+    }
+
+    let service = Command::new("sc.exe")
+        .args(["query", "FrameServer"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    check(
+        service.is_ok_and(|s| s.success()),
+        String::from("Windows camera service is present"),
+        String::from("the Windows camera service (FrameServer) was not found. Cameras cannot work on this PC."),
+    );
+
+    match ipc::send(&Request::Status) {
+        Ok(Some(Response::Status(status))) => {
+            check(
+                status.camera_error.is_none(),
+                format!(
+                    "VanishCam is running, camera {}",
+                    if status.camera_listed {
+                        "listed"
+                    } else {
+                        "starting"
+                    }
+                ),
+                format!(
+                    "VanishCam is running but the camera failed: {}",
+                    status.camera_error.clone().unwrap_or_default()
+                ),
+            );
+        }
+        _ => println!("  note     VanishCam is not running. `vanishcam start` starts it."),
+    }
+
+    println!("  logs     {}", paths::app_log().display());
+    println!("  logs     {}", paths::camera_log().display());
+    if problems == 0 {
+        println!("Everything VanishCam needs is in place.");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        println!("{problems} problem(s) found.");
+        Ok(ExitCode::FAILURE)
+    }
+}
