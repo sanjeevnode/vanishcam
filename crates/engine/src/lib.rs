@@ -9,9 +9,12 @@ pub mod card;
 pub mod compositor;
 pub mod effects;
 pub mod frame;
+pub mod gestures;
 pub mod mask;
+pub mod overlay;
 pub mod state;
 pub mod testcard;
+pub mod tracker;
 
 mod engine;
 

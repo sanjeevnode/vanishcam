@@ -3,6 +3,8 @@
 //! One thread owns the webcam, the engine and the shared memory the camera
 //! reads. Commands reach it through a channel and are answered between
 //! frames, so nothing here needs a lock while a frame is being worked on.
+//! Finding hands and the face happens on the tracker's own thread, which is
+//! handed each frame and says when the gesture has been made.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +16,10 @@ use vanishcam_camera_link::{clock, FPS, FRAME_BYTES};
 use vanishcam_engine::background::Health;
 use vanishcam_engine::frame::{H, RGB_BYTES, W};
 use vanishcam_engine::state::Refused;
-use vanishcam_engine::{card, testcard, CaptureProgress, Engine, Trigger, Visibility, VisionFiles};
+use vanishcam_engine::tracker::{Recording, Tracker, Tracking};
+use vanishcam_engine::{
+    card, overlay, testcard, CaptureProgress, Engine, Trigger, Visibility, VisionFiles,
+};
 
 use crate::logfile::log;
 use crate::paths;
@@ -30,6 +35,7 @@ pub enum Command {
     SettingsChanged,
     UseSource(String),
     TestCard { seconds: u32 },
+    Record { path: String, seconds: f32 },
 }
 
 type Answer = Result<String, String>;
@@ -52,6 +58,14 @@ pub struct Live {
     pub fps: f32,
     pub frame_ms: f32,
     pub problem: Option<String>,
+    pub gesture: String,
+    pub gestures_on: bool,
+    pub gesture_note: String,
+    pub hands: u32,
+    pub tracking_rate: f32,
+    pub overlay: bool,
+    pub recording: String,
+    pub recording_note: String,
 }
 
 #[derive(Clone)]
@@ -89,6 +103,7 @@ pub fn spawn(stop: Arc<AtomicBool>) -> std::io::Result<(Handle, std::thread::Joi
         visibility: String::from("visible"),
         background: String::from("none"),
         capture: String::from("idle"),
+        recording: String::from("idle"),
         ..Live::default()
     }));
     let handle = Handle {
@@ -135,6 +150,12 @@ struct Pipeline {
     engine: Option<Engine>,
     /// Why there is no engine, when there is none.
     engine_problem: Option<String>,
+    /// Follows the hands and the face, and says when the gesture is made.
+    tracker: Option<Tracker>,
+    /// What the tracker last saw, kept for the overlay and `status`.
+    tracking: Tracking,
+    /// Why the last gesture could not be acted on, until the next one.
+    gesture_refused: Option<&'static str>,
 
     wanted: Wanted,
     source: Option<Box<dyn FrameSource>>,
@@ -185,6 +206,9 @@ impl Pipeline {
             was_watched: false,
             engine: None,
             engine_problem: None,
+            tracker: None,
+            tracking: Tracking::default(),
+            gesture_refused: None,
             wanted: Wanted::parse(&std::env::var("VANISHCAM_SOURCE").unwrap_or_default()),
             source: None,
             source_problem: None,
@@ -238,7 +262,12 @@ impl Pipeline {
             Err(error) => {
                 self.engine_problem = Some(format!("the vision library could not start: {error}"));
                 log!("engine not started: {error}");
+                return;
             }
+        }
+        match Tracker::spawn(&files, self.settings.for_tracker()) {
+            Ok(tracker) => self.tracker = Some(tracker),
+            Err(error) => log!("gesture tracking could not start: {error}"),
         }
     }
 
@@ -328,6 +357,15 @@ impl Pipeline {
                 if let Some(engine) = &mut self.engine {
                     engine.set_settings(settings.for_engine());
                 }
+                if let Some(tracker) = &self.tracker {
+                    tracker.set(settings.for_tracker());
+                }
+                if settings.gesture != self.settings.gesture
+                    || settings.gestures_on != self.settings.gestures_on
+                {
+                    self.tracking = Tracking::default();
+                    self.gesture_refused = None;
+                }
                 self.settings = settings;
                 Ok(String::from("Settings applied."))
             }
@@ -350,6 +388,20 @@ impl Pipeline {
                 } else {
                     "The test card is off."
                 }))
+            }
+            Command::Record { path, seconds } => {
+                let Some(tracker) = &self.tracker else {
+                    return Err(self
+                        .engine_problem
+                        .clone()
+                        .unwrap_or_else(|| String::from("gesture tracking is not running")));
+                };
+                if let Some(problem) = tracker.problem() {
+                    return Err(problem);
+                }
+                tracker.record(std::path::Path::new(&path), seconds);
+                self.retry_source_at = Instant::now();
+                Ok(String::from("Recording started."))
             }
         }
     }
@@ -400,6 +452,12 @@ impl Pipeline {
 
     // ------------------------------------------------------------ one frame
 
+    fn recording(&self) -> bool {
+        self.tracker
+            .as_ref()
+            .is_some_and(|tracker| matches!(tracker.recording(), Recording::Running { .. }))
+    }
+
     fn step(&mut self) {
         self.keep_link_open();
         let now = clock::now();
@@ -444,7 +502,8 @@ impl Pipeline {
             .engine
             .as_ref()
             .is_some_and(|engine| engine.capture_progress().is_running());
-        if !watched && !capturing {
+        let recording = self.recording();
+        if !watched && !capturing && !recording {
             // Nobody is looking: let go of the webcam, so its light goes out.
             if self.source.is_some() {
                 self.close_source();
@@ -454,6 +513,7 @@ impl Pipeline {
                 engine.settle();
             }
             self.fps = 0.0;
+            self.tracking = Tracking::default();
             std::thread::sleep(Duration::from_millis(40));
             return;
         }
@@ -475,10 +535,18 @@ impl Pipeline {
             Ok(true) => {
                 let began = Instant::now();
                 let now_ms = self.now_ms();
+                self.follow_gesture(now_ms, capturing, recording);
                 let engine = self.engine.as_mut().expect("checked above");
                 let report = engine.process(&self.live_rgb, now_ms, &mut self.out_rgb);
                 self.person = report.person;
                 if report.safe_to_show {
+                    if self.settings.overlay && self.tracker.is_some() {
+                        overlay::draw(
+                            &mut self.out_rgb,
+                            &self.tracking,
+                            self.settings.gesture_kind(),
+                        );
+                    }
                     rgb_to_nv12(&self.out_rgb, W, H, &mut self.frame);
                     self.have_frame = true;
                 }
@@ -511,6 +579,44 @@ impl Pipeline {
             Err(error) => {
                 self.source_failed(format!("{error:#}"));
                 self.show_fallback(watched);
+            }
+        }
+    }
+
+    /// Hands the frame to the tracker, and acts on a gesture it has seen.
+    fn follow_gesture(&mut self, now_ms: i64, capturing: bool, recording: bool) {
+        let (Some(tracker), Some(engine)) = (&self.tracker, &mut self.engine) else {
+            return;
+        };
+        if !self.settings.gestures_on && !recording {
+            return;
+        }
+        tracker.submit(&self.live_rgb, now_ms, engine.visibility().in_transition());
+        self.tracking = tracker.tracking();
+        let made = tracker.take_toggles();
+        // While the photo of the room is being taken, a gesture means nothing.
+        if made == 0 || capturing || !self.settings.gestures_on {
+            return;
+        }
+        match engine.trigger(Trigger::Toggle) {
+            Ok(()) => {
+                log!(
+                    "gesture {}: {}",
+                    self.settings.gesture,
+                    engine.visibility().name()
+                );
+                self.gesture_refused = None;
+            }
+            Err(refused) => {
+                log!(
+                    "gesture {} seen, but not acted on: {}",
+                    self.settings.gesture,
+                    refused.explain()
+                );
+                self.gesture_refused = Some(match refused {
+                    Refused::NoBackground => "seen, but there is no saved background yet",
+                    _ => "seen, but a transition was playing",
+                });
             }
         }
     }
@@ -650,6 +756,20 @@ impl Pipeline {
             .engine_problem
             .clone()
             .or_else(|| self.source_problem.clone());
+        let tracker_problem = self.tracker.as_ref().and_then(Tracker::problem);
+        let (recording, recording_note) = match self.tracker.as_ref().map(Tracker::recording) {
+            Some(Recording::Running { seconds_left }) => ("running", format!("{seconds_left:.1}")),
+            Some(Recording::Done { frames, path }) => {
+                ("done", format!("{frames} frames in {}", path.display()))
+            }
+            Some(Recording::Failed(reason)) => ("failed", reason),
+            Some(Recording::Idle) | None => ("idle", String::new()),
+        };
+        let gesture_note = match (&tracker_problem, self.gesture_refused) {
+            (Some(problem), _) => problem.clone(),
+            (None, Some(refused)) => refused.to_string(),
+            (None, None) => self.tracking.note.to_string(),
+        };
 
         let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
         live.picture = picture;
@@ -670,5 +790,14 @@ impl Pipeline {
         live.fps = self.fps;
         live.frame_ms = self.frame_ms;
         live.problem = problem;
+        live.gesture = self.settings.gesture.clone();
+        live.gestures_on =
+            self.settings.gestures_on && self.tracker.is_some() && tracker_problem.is_none();
+        live.gesture_note = gesture_note;
+        live.hands = self.tracking.hands.len() as u32;
+        live.tracking_rate = self.tracking.rate;
+        live.overlay = self.settings.overlay;
+        live.recording = recording.to_string();
+        live.recording_note = recording_note;
     }
 }

@@ -4,7 +4,7 @@ Disappear from your camera with a gesture.
 
 VanishCam is a small Windows 11 program that sits between your webcam and your meeting app. Touch two fingers to your forehead and you dissolve into particles and are gone; the room stays. Do it again and you come back. Apps see it as a normal camera called "VanishCam". It runs in the background, is controlled from the terminal, and nothing leaves your PC.
 
-**Status: early, and usable.** The camera shows your webcam, and you can vanish and come back from the terminal. The hand gesture that triggers it comes next.
+**Status: early, and usable.** The camera shows your webcam, and you vanish and come back with a gesture or from the terminal. The gestures are tested against a simulated hand and one real photo; they have yet to be tuned on real people in real rooms.
 
 ## What works now
 
@@ -12,10 +12,14 @@ VanishCam is a small Windows 11 program that sits between your webcam and your m
 |---|---|
 | `vanishcam start` | Starts the background program. The camera appears in camera lists as "VanishCam (Windows Virtual Camera)" and shows your webcam. The first time, and after an update, it adds the camera to Windows, which asks for administrator permission once |
 | `vanishcam background capture` | Takes the photo of your empty room that takes your place when you vanish. Counts down so you can step out, and waits if you are still in the picture |
-| `vanishcam disappear`, `reappear`, `toggle` | You dissolve into specks and are gone, or come back |
+| The gesture | With an app showing the camera: two fingers to your forehead, held for a moment. You dissolve; the same gesture brings you back |
+| `vanishcam disappear`, `reappear`, `toggle` | The same from the terminal, gestures or not |
+| `vanishcam gestures`, `gesture use <name>`, `gesture on`, `off` | Five gestures to choose from: `forehead`, `wipe`, `poof`, `circle`, `snap`. One is in use at a time |
+| `vanishcam overlay on`, `off` | Draws what VanishCam sees onto the picture: the hand, the place on the face the gesture uses, and in words what it is waiting for. For learning and tuning a gesture |
+| `vanishcam record <file>` | Writes the tracked points of your hands and face to a file, as numbers with no picture, to work out why a gesture misbehaves |
 | `vanishcam status` | What it is doing: the webcam, whether an app is using the camera, whether you are showing, how well the photo still fits the room, and the speed |
 | `vanishcam webcams`, `webcam <number or name>` | Lists the webcams and chooses one |
-| `vanishcam get`, `set <name> <value>` | Settings: how long the dissolve takes, how many specks, which way they drift, how far the mask reaches past your outline |
+| `vanishcam get`, `set <name> <value>` | Settings: how long a pose is held, how long the dissolve takes, how many specks, which way they drift, how far the mask reaches past your outline |
 | `vanishcam selftest` | Opens the camera the way an app would, in both formats it offers, and checks the picture |
 | `vanishcam doctor` | Checks that everything it needs is in place |
 | `vanishcam logs` | The end of the logs |
@@ -44,7 +48,8 @@ Builds of branches and pull requests are not released. They are marked as develo
 crates/
   camera-link/     what the two sides agree on: names, sizes, the shared-memory layout
   camera-source/   the camera part: vanishcam_camera.dll, loaded by Windows' camera service
-  engine/          frames in, frames out: the outline, the saved background, the dissolve
+  engine/          frames in, frames out: the outline, the saved background, the dissolve,
+                   and the gestures: rules on the tracked points of a hand and a face
   mediapipe/       Rust bindings to MediaPipe's C library: outline, hands, face
   app/             vanishcam.exe: the commands and the background program
 xtask/             chores: fetch MediaPipe and the models, assemble a release folder

@@ -174,6 +174,10 @@ fn help_lists_the_commands() {
         "reappear",
         "toggle",
         "background",
+        "gestures",
+        "gesture",
+        "overlay",
+        "record",
         "webcams",
         "webcam",
         "get",
@@ -257,6 +261,96 @@ fn capture_vanish_and_come_back() {
 }
 
 #[test]
+fn gestures_are_listed_chosen_and_switched() {
+    let sandbox = Sandbox::new("gestures");
+    let listed = sandbox.ok(&["gestures"]);
+    for name in ["forehead", "wipe", "poof", "circle", "snap"] {
+        assert!(listed.contains(name), "{name} missing from:\n{listed}");
+    }
+    assert!(
+        listed.contains("* forehead"),
+        "forehead is the default:\n{listed}"
+    );
+    assert!(listed.contains("Gestures are on"));
+
+    // Chosen while VanishCam is not running, kept for when it is.
+    assert!(sandbox
+        .ok(&["gesture", "use", "circle"])
+        .contains("gesture is now circle"));
+    assert!(sandbox
+        .fails(&["gesture", "use", "salute"])
+        .contains("forehead, wipe, poof, circle or snap"));
+    assert!(sandbox.ok(&["gestures"]).contains("* circle"));
+
+    sandbox.ok(&["start"]);
+    assert!(sandbox.ok(&["status"]).contains("Gesture       circle"));
+    sandbox.ok(&["gesture", "off"]);
+    assert!(sandbox.ok(&["status"]).contains("circle, switched off"));
+    assert!(sandbox.ok(&["gestures"]).contains("Gestures are off"));
+    sandbox.ok(&["gesture", "on"]);
+    sandbox.ok(&["gesture", "use", "poof"]);
+    let shown = sandbox.ok(&["status"]);
+    assert!(
+        shown.contains("Gesture       poof") && !shown.contains("switched off"),
+        "{shown}"
+    );
+
+    sandbox.ok(&["overlay", "on"]);
+    assert!(sandbox.ok(&["status"]).contains("Overlay       on"));
+    sandbox.ok(&["overlay", "off"]);
+    assert!(!sandbox.ok(&["status"]).contains("Overlay"));
+}
+
+#[test]
+fn a_recording_holds_tracked_points_and_no_picture() {
+    let sandbox = Sandbox::new("record");
+    let (person, _) = pictures(&sandbox.folder);
+    let file = sandbox.folder.join("my-gesture.jsonl");
+    let file_name = file.to_string_lossy().into_owned();
+
+    let absent = sandbox.run(&["record", &file_name]);
+    assert_eq!(absent.status.code(), Some(3), "{}", text(&absent));
+
+    sandbox.ok(&["start"]);
+    // With no webcam there is nothing to record, and the command says so.
+    let output = sandbox.fails(&["record", &file_name, "--seconds", "1"]);
+    assert!(
+        output.contains("The recording was not made") && output.contains("no webcams here"),
+        "{output}"
+    );
+
+    sandbox.ok(&["__source", &person]);
+    sandbox.ok(&["gesture", "use", "wipe"]);
+    let output = sandbox.ok(&["record", &file_name, "--seconds", "2"]);
+    assert!(
+        output.contains("No picture is kept") && output.contains("Done:"),
+        "{output}"
+    );
+
+    let recorded = std::fs::read(&file).expect("the recording");
+    let (gesture, frames) =
+        vanishcam_engine::gestures::track::read(recorded.as_slice()).expect("a readable recording");
+    assert_eq!(gesture, vanishcam_engine::gestures::GestureKind::Wipe);
+    assert!(frames.len() >= 5, "{} frames", frames.len());
+    assert!(
+        frames.iter().all(|frame| frame.hands.len() == 2),
+        "the photo shows two hands"
+    );
+    assert!(
+        frames.iter().any(|frame| frame.face.is_some()),
+        "and a face"
+    );
+    assert!(
+        recorded.is_ascii() && recorded.len() < 600_000,
+        "numbers only: {} bytes",
+        recorded.len()
+    );
+    assert!(sandbox
+        .fails(&["record", &file_name, "--seconds", "999"])
+        .contains("between 1 and 120"));
+}
+
+#[test]
 fn a_capture_without_pictures_says_why() {
     let sandbox = Sandbox::new("nopicture");
     sandbox.ok(&["start"]);
@@ -299,6 +393,10 @@ fn settings_are_kept_and_checked() {
         "direction",
         "grow",
         "soften",
+        "gesture",
+        "gestures_on",
+        "hold",
+        "overlay",
     ] {
         assert!(all.contains(name), "{name} missing from:\n{all}");
     }

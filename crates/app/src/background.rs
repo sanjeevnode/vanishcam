@@ -80,6 +80,14 @@ pub fn run() -> anyhow::Result<ExitCode> {
                     fps: live.fps,
                     frame_ms: live.frame_ms,
                     problem: live.problem,
+                    gesture: live.gesture,
+                    gestures_on: live.gestures_on,
+                    gesture_note: live.gesture_note,
+                    hands: live.hands,
+                    tracking_rate: live.tracking_rate,
+                    overlay: live.overlay,
+                    recording: live.recording,
+                    recording_note: live.recording_note,
                 }))
             }
             Request::Stop => {
@@ -97,6 +105,9 @@ pub fn run() -> anyhow::Result<ExitCode> {
             Request::SettingsChanged => done(pipeline.ask(Command::SettingsChanged)),
             Request::UseSource(source) => done(pipeline.ask(Command::UseSource(source))),
             Request::TestCard { seconds } => done(pipeline.ask(Command::TestCard { seconds })),
+            Request::Record { path, seconds } => {
+                done(pipeline.ask(Command::Record { path, seconds }))
+            }
         });
         if let Err(error) = result {
             log!("a command could not be answered: {error}");

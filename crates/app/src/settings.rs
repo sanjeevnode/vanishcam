@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use vanishcam_engine::effects::particles::Direction;
+use vanishcam_engine::gestures::GestureKind;
+use vanishcam_engine::tracker::TrackerSettings;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -21,6 +23,14 @@ pub struct Settings {
     pub grow: usize,
     /// How wide, in pixels, the fade beyond that is.
     pub soften: usize,
+    /// The gesture that hides you and brings you back.
+    pub gesture: String,
+    /// Whether gestures are looked for at all.
+    pub gestures_on: bool,
+    /// How long a pose has to be held, in seconds.
+    pub hold: f32,
+    /// Whether what the tracker sees is drawn onto the picture.
+    pub overlay: bool,
 }
 
 impl Default for Settings {
@@ -33,6 +43,10 @@ impl Default for Settings {
             direction: engine.direction.name().to_string(),
             grow: engine.grow,
             soften: engine.soften,
+            gesture: GestureKind::Forehead.name().to_string(),
+            gestures_on: true,
+            hold: 0.4,
+            overlay: false,
         }
     }
 }
@@ -43,32 +57,36 @@ pub struct Entry {
     pub help: &'static str,
 }
 
+#[rustfmt::skip]
 pub const ENTRIES: &[Entry] = &[
-    Entry {
-        name: "webcam",
-        help: "the webcam to use, by name; empty for the first one found",
-    },
-    Entry {
-        name: "duration",
-        help: "seconds a transition takes, 0.2 to 5",
-    },
-    Entry {
-        name: "particles",
-        help: "roughly how many specks the person becomes, 2000 to 80000",
-    },
-    Entry {
-        name: "direction",
-        help: "which way the specks drift: up, down, left or right",
-    },
-    Entry {
-        name: "grow",
-        help: "pixels the mask stays solid past your outline, 0 to 60",
-    },
-    Entry {
-        name: "soften",
-        help: "pixels of fade beyond that, 4 to 40",
-    },
+    Entry { name: "webcam", help: "the webcam to use, by name; empty for the first one found" },
+    Entry { name: "gesture", help: "the gesture that hides you: forehead, wipe, poof, circle or snap" },
+    Entry { name: "gestures_on", help: "whether gestures are looked for: on or off" },
+    Entry { name: "hold", help: "seconds a pose has to be held, 0.2 to 2" },
+    Entry { name: "duration", help: "seconds a transition takes, 0.2 to 5" },
+    Entry { name: "particles", help: "roughly how many specks you become, 2000 to 80000" },
+    Entry { name: "direction", help: "which way the specks drift: up, down, left or right" },
+    Entry { name: "grow", help: "pixels the mask stays solid past your outline, 0 to 60" },
+    Entry { name: "soften", help: "pixels of fade beyond that, 4 to 40" },
+    Entry { name: "overlay", help: "draw what the tracker sees onto the picture: on or off" },
 ];
+
+/// Reads a switch: on or off, in the words people use.
+fn switch(value: &str) -> anyhow::Result<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" => Ok(true),
+        "off" | "false" | "no" | "0" => Ok(false),
+        other => anyhow::bail!("`{other}` is neither on nor off"),
+    }
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value {
+        "on"
+    } else {
+        "off"
+    }
+}
 
 impl Settings {
     pub fn path() -> PathBuf {
@@ -118,6 +136,12 @@ impl Settings {
         if !(4..=40).contains(&self.soften) {
             anyhow::bail!("soften must be between 4 and 40");
         }
+        if GestureKind::parse(&self.gesture).is_none() {
+            anyhow::bail!("gesture must be forehead, wipe, poof, circle or snap");
+        }
+        if !(0.2..=2.0).contains(&self.hold) {
+            anyhow::bail!("hold must be between 0.2 and 2 seconds");
+        }
         Ok(())
     }
 
@@ -130,6 +154,10 @@ impl Settings {
             "direction" => self.direction.clone(),
             "grow" => self.grow.to_string(),
             "soften" => self.soften.to_string(),
+            "gesture" => self.gesture.clone(),
+            "gestures_on" => on_off(self.gestures_on).to_string(),
+            "hold" => self.hold.to_string(),
+            "overlay" => on_off(self.overlay).to_string(),
             _ => return None,
         })
     }
@@ -162,6 +190,15 @@ impl Settings {
                     .parse()
                     .map_err(|_| number("a whole number of pixels"))?
             }
+            "gesture" => changed.gesture = value.trim().to_ascii_lowercase(),
+            "gestures_on" => changed.gestures_on = switch(value)?,
+            "hold" => {
+                changed.hold = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| number("a number of seconds"))?
+            }
+            "overlay" => changed.overlay = switch(value)?,
             _ => anyhow::bail!("there is no setting called `{name}`. `vanishcam get` lists them."),
         }
         changed.check()?;
@@ -177,6 +214,19 @@ impl Settings {
             duration: self.duration,
             particles: self.particles,
             direction: Direction::parse(&self.direction).unwrap_or(Direction::Up),
+        }
+    }
+
+    pub fn gesture_kind(&self) -> GestureKind {
+        GestureKind::parse(&self.gesture).unwrap_or(GestureKind::Forehead)
+    }
+
+    /// The part of the settings the tracker uses.
+    pub fn for_tracker(&self) -> TrackerSettings {
+        TrackerSettings {
+            gesture: self.gesture_kind(),
+            hold: self.hold,
+            enabled: self.gestures_on,
         }
     }
 }
@@ -197,6 +247,13 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{} should accept its own value: {e}", entry.name));
         }
         assert_eq!(settings, Settings::default());
+        // Every field of the file is listed, so none can only be reached by hand.
+        let file = toml::to_string_pretty(&settings).unwrap();
+        assert_eq!(
+            file.lines().filter(|line| line.contains('=')).count(),
+            ENTRIES.len(),
+            "{file}"
+        );
     }
 
     #[test]
@@ -209,6 +266,10 @@ mod tests {
             ("direction", "sideways"),
             ("grow", "500"),
             ("soften", "1"),
+            ("gesture", "salute"),
+            ("gestures_on", "maybe"),
+            ("hold", "9"),
+            ("overlay", "2"),
         ] {
             assert!(
                 settings.set(name, value).is_err(),
@@ -225,9 +286,35 @@ mod tests {
         settings.set("webcam", "HD Webcam").unwrap();
         settings.set("direction", "Left").unwrap();
         settings.set("duration", "2.5").unwrap();
+        settings.set("gesture", "circle").unwrap();
+        settings.set("overlay", "on").unwrap();
         let text = toml::to_string_pretty(&settings).unwrap();
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);
         assert_eq!(settings.for_engine().direction, Direction::Left);
+    }
+
+    #[test]
+    fn switches_take_the_words_people_use() {
+        let mut settings = Settings::default();
+        for (word, wanted) in [
+            ("off", false),
+            ("ON", true),
+            ("no", false),
+            ("yes", true),
+            ("false", false),
+            ("true", true),
+        ] {
+            settings.set("gestures_on", word).unwrap();
+            assert_eq!(settings.gestures_on, wanted, "{word}");
+        }
+        settings.set("gesture", " Wipe ").unwrap();
+        assert_eq!(settings.gesture_kind(), GestureKind::Wipe);
+        settings.set("hold", "0.8").unwrap();
+        let tracker = settings.for_tracker();
+        assert_eq!(
+            (tracker.gesture, tracker.hold, tracker.enabled),
+            (GestureKind::Wipe, 0.8, true)
+        );
     }
 
     #[test]
@@ -237,5 +324,6 @@ mod tests {
         let partial: Settings = toml::from_str("duration = 2.0").unwrap();
         assert_eq!(partial.duration, 2.0);
         assert_eq!(partial.particles, Settings::default().particles);
+        assert_eq!(partial.gesture, "forehead");
     }
 }

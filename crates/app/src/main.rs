@@ -49,6 +49,27 @@ enum Command {
         #[command(subcommand)]
         action: BackgroundAction,
     },
+    /// List the five gestures and show which one is active
+    Gestures,
+    /// Choose the gesture, or switch gestures on and off
+    Gesture {
+        #[command(subcommand)]
+        action: GestureAction,
+    },
+    /// Draw what the tracker sees onto the picture, for learning and tuning
+    /// a gesture. Others see it too, so keep it off in a real call
+    Overlay {
+        #[command(subcommand)]
+        switch: Switch,
+    },
+    /// Write the tracked points of your hands and face to a file, as
+    /// numbers only, for working out why a gesture misbehaves
+    Record {
+        file: PathBuf,
+        /// How long to record for
+        #[arg(long, default_value_t = 10.0)]
+        seconds: f32,
+    },
     /// List the webcams VanishCam can use
     Webcams,
     /// Choose the webcam, by its number in `vanishcam webcams` or by name.
@@ -106,6 +127,22 @@ enum BackgroundAction {
 }
 
 #[derive(Subcommand)]
+enum GestureAction {
+    /// Make this the gesture: forehead, wipe, poof, circle or snap
+    Use { name: String },
+    /// Look for the gesture
+    On,
+    /// Stop looking for it. The commands still work
+    Off,
+}
+
+#[derive(Subcommand, Clone, Copy)]
+enum Switch {
+    On,
+    Off,
+}
+
+#[derive(Subcommand)]
 enum CameraAction {
     /// Add or update the camera. `vanishcam start` does this by itself when needed
     Install,
@@ -133,6 +170,21 @@ fn main() -> ExitCode {
         Command::Background {
             action: BackgroundAction::Clear,
         } => ask(Request::ClearBackground),
+        Command::Gestures => gestures(),
+        Command::Gesture {
+            action: GestureAction::Use { name },
+        } => set("gesture", &name),
+        Command::Gesture {
+            action: GestureAction::On,
+        } => set("gestures_on", "on"),
+        Command::Gesture {
+            action: GestureAction::Off,
+        } => set("gestures_on", "off"),
+        Command::Overlay { switch: Switch::On } => set("overlay", "on"),
+        Command::Overlay {
+            switch: Switch::Off,
+        } => set("overlay", "off"),
+        Command::Record { file, seconds } => record(&file, seconds),
         Command::Webcams => webcams(),
         Command::Webcam { which } => choose_webcam(&which),
         Command::Get { name } => get(name.as_deref()),
@@ -306,6 +358,41 @@ fn print_status(status: &Status) {
             None => println!("  Capture       {}", status.capture),
         }
     }
+    if !status.gestures_on {
+        println!(
+            "  Gesture       {}, switched off{}",
+            status.gesture,
+            if status.gesture_note.is_empty() || status.gesture_note == "gestures are switched off"
+            {
+                String::new()
+            } else {
+                format!(": {}", status.gesture_note)
+            }
+        );
+    } else if status.tracking_rate > 0.0 {
+        println!(
+            "  Gesture       {}: {} ({} hand(s) in the picture, tracked {:.0} times a second)",
+            status.gesture,
+            if status.gesture_note.is_empty() {
+                "ready"
+            } else {
+                &status.gesture_note
+            },
+            status.hands,
+            status.tracking_rate
+        );
+    } else {
+        println!(
+            "  Gesture       {}, looked for while an app uses the camera",
+            status.gesture
+        );
+    }
+    if status.overlay {
+        println!("  Overlay       on: others see it too. `vanishcam overlay off` removes it");
+    }
+    if status.recording == "running" {
+        println!("  Recording     {} s left", status.recording_note);
+    }
     if status.fps > 0.0 {
         println!(
             "  Speed         {:.1} frames per second, {:.0} ms a frame",
@@ -404,6 +491,77 @@ fn background_capture(delay: f32) -> anyhow::Result<ExitCode> {
             anyhow::bail!("the photo was not taken in time. `vanishcam status` shows what VanishCam is doing.");
         }
         std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn gestures() -> anyhow::Result<ExitCode> {
+    use vanishcam_engine::gestures::GestureKind;
+    let settings = Settings::load()?;
+    let active = settings.gesture_kind();
+    for kind in GestureKind::ALL {
+        let mark = if kind == active { "*" } else { " " };
+        println!("{mark} {:<9} {}", kind.name(), kind.title());
+        println!("            {}", kind.how());
+    }
+    println!();
+    println!(
+        "* is the one in use. Gestures are {}. The same gesture hides you and brings you back.",
+        if settings.gestures_on { "on" } else { "off" }
+    );
+    println!("Choose with `vanishcam gesture use <name>`. To practise, `vanishcam overlay on` shows what VanishCam sees.");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn record(file: &std::path::Path, seconds: f32) -> anyhow::Result<ExitCode> {
+    if !(1.0..=120.0).contains(&seconds) {
+        anyhow::bail!("the length must be between 1 and 120 seconds");
+    }
+    // The background program writes the file, and its folder is not this one.
+    let file = std::path::absolute(file)?;
+    let request = Request::Record {
+        path: file.to_string_lossy().into_owned(),
+        seconds,
+    };
+    match ipc::send(&request)? {
+        Some(Response::Done(_)) => {}
+        Some(Response::Error(text)) => {
+            eprintln!("vanishcam: {text}");
+            return Ok(ExitCode::FAILURE);
+        }
+        Some(other) => anyhow::bail!("unexpected answer from the background program: {other:?}"),
+        None => {
+            println!("{NOT_RUNNING}");
+            return Ok(ExitCode::from(EXIT_NOT_RUNNING));
+        }
+    }
+    println!(
+        "Recording the points of your hands and face for {seconds:.0} seconds. No picture is kept."
+    );
+    let deadline = Instant::now() + Duration::from_secs_f32(seconds + 30.0);
+    loop {
+        let Some(status) = ipc::status()? else {
+            println!("VanishCam stopped before the recording was finished.");
+            return Ok(ExitCode::from(EXIT_NOT_RUNNING));
+        };
+        match status.recording.as_str() {
+            "done" => {
+                println!("Done: {}.", status.recording_note);
+                return Ok(ExitCode::SUCCESS);
+            }
+            "failed" => {
+                println!("The recording was not made: {}.", status.recording_note);
+                return Ok(ExitCode::FAILURE);
+            }
+            _ => {}
+        }
+        if let Some(problem) = &status.problem {
+            println!("The recording was not made: {problem}.");
+            return Ok(ExitCode::FAILURE);
+        }
+        if Instant::now() > deadline {
+            anyhow::bail!("the recording did not finish in time. `vanishcam status` shows what VanishCam is doing.");
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 

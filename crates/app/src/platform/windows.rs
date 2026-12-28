@@ -1080,6 +1080,44 @@ unsafe fn run_end_to_end(person: &str, empty_room: &str) -> anyhow::Result<()> {
             );
         }
 
+        // The photo shows two open hands and a face with a hand across it.
+        // The tracker must find them, and must not take an open hand on the
+        // forehead for the two-finger touch.
+        let status = watcher.watch_until(15, "the hands to be tracked", |status, _| {
+            status.hands == 2
+                && status.tracking_rate > 0.0
+                && status.gesture_note.contains("finger")
+        })?;
+        println!(
+            "  Tracking      {} hands, {:.0} times a second; the {} gesture says: {}",
+            status.hands, status.tracking_rate, status.gesture, status.gesture_note
+        );
+
+        // The overlay writes along the bottom of the picture. It must appear
+        // when switched on and go when switched off.
+        let words_in_strip = |frame: &[u8]| {
+            (H - 40..H - 6)
+                .flat_map(|y| (16..600).map(move |x| y * W + x))
+                .filter(|index| frame[*index] > 200)
+                .count()
+        };
+        let plain = words_in_strip(&watcher.frame);
+        let mut settings = crate::settings::Settings::load()?;
+        settings.set("overlay", "on")?;
+        settings.save()?;
+        request(Request::SettingsChanged)?;
+        watcher.watch(20)?;
+        let overlaid = words_in_strip(&watcher.frame);
+        settings.set("overlay", "off")?;
+        settings.save()?;
+        request(Request::SettingsChanged)?;
+        watcher.watch(20)?;
+        let cleared = words_in_strip(&watcher.frame);
+        println!("  Overlay       {overlaid} bright dots of writing when on, {cleared} when off again ({plain} before)");
+        if overlaid < plain + 300 || cleared > plain + 50 {
+            bail!("the overlay did not appear and go as asked");
+        }
+
         request(Request::Trigger(String::from("disappear")))?;
         let began = Instant::now();
         let mut part_way = 0;

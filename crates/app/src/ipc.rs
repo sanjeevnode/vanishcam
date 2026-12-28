@@ -32,6 +32,11 @@ pub enum Request {
     TestCard {
         seconds: u32,
     },
+    /// Write what the tracker sees to this file for this many seconds.
+    Record {
+        path: String,
+        seconds: f32,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -80,6 +85,20 @@ pub struct Status {
     pub frame_ms: f32,
     /// What is stopping the picture, if anything: no webcam, missing files.
     pub problem: Option<String>,
+    /// The active gesture's command name.
+    pub gesture: String,
+    pub gestures_on: bool,
+    /// Why the gesture has not counted, or what is wanted next.
+    pub gesture_note: String,
+    /// Hands in the picture right now.
+    pub hands: u32,
+    /// Frames of tracking a second.
+    pub tracking_rate: f32,
+    pub overlay: bool,
+    /// "idle", "running", "done" or "failed".
+    pub recording: String,
+    /// Seconds left while running; the file when done; the reason when failed.
+    pub recording_note: String,
 }
 
 /// One socket per user, so two people signed in at one PC don't collide.

@@ -2,11 +2,8 @@ VanishCam
 =========
 
 VanishCam is a camera for your calls that can make you vanish. It shows your
-webcam's picture. When you tell it to, you dissolve into specks and are gone;
-the room stays. Tell it again and you come back.
-
-In this build you tell it from the terminal. The hand gesture comes in the
-next build.
+webcam's picture. Touch two fingers to your forehead and you dissolve into
+specks and are gone; the room stays. Do it again and you come back.
 
 You need Windows 11 and a webcam, with camera access switched on: Settings,
 Privacy & security, Camera. Both "Camera access" and "Let desktop apps access
@@ -82,12 +79,54 @@ when the room no longer looks like the photo.
 4. Vanish
 ---------
 
+With an app showing the VanishCam camera: raise your index and middle
+fingers, curl the other two, touch the fingertips to your forehead and hold
+for a moment. You dissolve. The same gesture brings you back.
+
+It can also be done from the terminal, gestures or not:
+
   .\vanishcam disappear
   .\vanishcam reappear
   .\vanishcam toggle            whichever applies
 
 It looks best when you sit still in front of the place you were in the photo,
 and nothing behind you has moved since.
+
+
+5. Gestures
+-----------
+
+There are five to choose from. One is in use at a time, and it both hides you
+and brings you back.
+
+  .\vanishcam gestures              lists them and says how each is done
+  .\vanishcam gesture use wipe      forehead, wipe, poof, circle or snap
+  .\vanishcam gesture off           stop looking for gestures
+  .\vanishcam gesture on
+
+To learn a gesture, or to see why one is not counting:
+
+  .\vanishcam overlay on
+
+The camera's picture then shows what VanishCam sees: your hand's bones, the
+place on your face the gesture uses, and along the bottom, in words, what it
+is waiting for. Look at it in the Windows Camera app. Everyone who sees your
+camera sees the overlay too, so switch it off before a real call:
+
+  .\vanishcam overlay off
+
+A gesture counts once. Take your hand away before making it again. If poses
+fire too easily or not easily enough, change how long they must be held:
+
+  .\vanishcam set hold 0.6          seconds; 0.4 to begin with
+
+If a gesture misbehaves, this helps to find out why:
+
+  .\vanishcam record my-gesture.jsonl
+
+It writes ten seconds of the tracked points of your hands and face to a file,
+as numbers. No picture is kept, so the file shows nobody. Make the gesture a
+few times while it records, and send the file along with what happened.
 
 Things you can change, and the values they have now:
 
@@ -110,9 +149,9 @@ Other commands
 What to report
 --------------
 
-For each app: do you see yourself through the VanishCam camera, and does
-vanishing look right? In Zoom or Teams, if you can, also check what the other
-side of a call sees, not just your own preview.
+For each app: do you see yourself through the VanishCam camera, does the
+gesture work, and does vanishing look right? In Zoom or Teams, if you can,
+also check what the other side of a call sees, not just your own preview.
 
 If something does not work, send the output of these:
 
