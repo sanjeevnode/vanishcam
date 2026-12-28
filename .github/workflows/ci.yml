@@ -327,7 +327,7 @@ jobs:
           cat > notes.md <<EOF
           VanishCam $VERSION for Windows 11.
 
-          **What this build does.** It adds a camera to Windows called "VanishCam" and shows a moving test card on it. The webcam, the gestures and the vanishing effect are still to come.
+          **What it does.** It adds a camera to Windows called "VanishCam" that shows your webcam. Touch two fingers to your forehead and you dissolve into specks and are gone; the room stays. Do it again and you come back. Five gestures to choose from, or use the terminal.
 
           **To use it**
 
@@ -336,12 +336,22 @@ jobs:
 
              \`\`\`
              .\\vanishcam start
-             .\\vanishcam selftest
              \`\`\`
 
              The first start adds the camera to Windows and asks for administrator permission once.
 
-          3. In your app, choose the camera "VanishCam (Windows Virtual Camera)".
+          3. In your app, choose the camera "VanishCam (Windows Virtual Camera)". You should see yourself.
+          4. Take the photo of your empty room, stepping out of the picture while it counts down:
+
+             \`\`\`
+             .\\vanishcam background capture
+             \`\`\`
+
+          5. Make the gesture, or run \`.\\vanishcam disappear\` and \`.\\vanishcam reappear\`. To learn a gesture, \`.\\vanishcam overlay on\` shows what VanishCam sees and what it is waiting for.
+
+          **Still early.** The gestures and the vanishing are tested with a simulated hand and a photo of a person. How they do with real hands in a real room is what this build is for finding out. If something is off, \`.\\vanishcam status\`, \`.\\vanishcam doctor\` and \`.\\vanishcam logs\` say what it saw.
+
+          Nothing leaves your PC: VanishCam makes no network connections.
 
           \`README.txt\` in the zip has the details. The build is not signed yet, so Windows may warn about an unknown publisher the first time.
 
