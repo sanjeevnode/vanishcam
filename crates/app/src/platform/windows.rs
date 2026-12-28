@@ -229,22 +229,68 @@ fn same_contents(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether the camera part is in place in Windows.
+enum CameraSetup {
+    /// Registered, and the same as the copy next to `vanishcam.exe`.
+    Ready,
+    /// Never registered, or its file is gone.
+    Missing,
+    /// Registered, but from a different version than this download.
+    Outdated,
+}
+
+fn camera_setup() -> CameraSetup {
+    match registration::registered_path() {
+        Some(path) if Path::new(&path).exists() => {
+            let bundled = paths::bundled_camera_dll();
+            if bundled.exists() && !same_contents(&bundled, Path::new(&path)) {
+                CameraSetup::Outdated
+            } else {
+                CameraSetup::Ready
+            }
+        }
+        _ => CameraSetup::Missing,
+    }
+}
+
+/// Checks what `start` needs, and sets the camera up if it is not yet.
+///
+/// Windows only accepts a camera that is registered for the whole machine,
+/// which takes administrator rights. So the first start, and the first start
+/// after an update, asks for them once. Every other start does not.
 pub fn ready_to_start() -> anyhow::Result<()> {
     if let Some(build) = windows_build() {
         if build < FIRST_SUPPORTED_BUILD {
             bail!("VanishCam needs Windows 11. This is Windows build {build}; the camera feature arrived in build {FIRST_SUPPORTED_BUILD}.");
         }
     }
-    match registration::registered_path() {
-        Some(path) if Path::new(&path).exists() => {}
-        Some(path) => bail!("the VanishCam camera is registered at {path}, but that file is gone. Run `vanishcam camera install`."),
-        None => bail!(
-            "the VanishCam camera is not registered yet. Run `vanishcam camera install` first; it asks for administrator permission once."
-        ),
-    }
-    // Windows refuses to create a camera for a user whose camera access is off.
+    // Windows refuses to create a camera for a user whose camera access is
+    // off. Say so before asking for administrator permission for nothing.
     if let Some(switch) = camera_access_switched_off() {
         bail!("\"{switch}\" is switched off for you in {CAMERA_SETTINGS}. Switch it on, then run `vanishcam start` again.");
+    }
+
+    let reason = match camera_setup() {
+        CameraSetup::Ready => return Ok(()),
+        CameraSetup::Missing => {
+            "The VanishCam camera has to be added to Windows. This happens once."
+        }
+        CameraSetup::Outdated => {
+            "The VanishCam camera in Windows is from a different version and has to be updated."
+        }
+    };
+    if !paths::bundled_camera_dll().exists() {
+        bail!(
+            "{} should be next to vanishcam.exe but is missing. Unzip the whole download.",
+            CAMERA_DLL
+        );
+    }
+    println!("{reason}");
+    if !run_as_administrator("install")? {
+        bail!("the camera could not be set up, so VanishCam was not started.");
+    }
+    if !matches!(camera_setup(), CameraSetup::Ready) {
+        bail!("the camera still is not set up. `vanishcam doctor` shows what is missing.");
     }
     Ok(())
 }
@@ -284,14 +330,23 @@ fn is_elevated() -> bool {
     }
 }
 
+fn exit_code(worked: bool) -> ExitCode {
+    if worked {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 /// Runs `action` with administrator rights and prints what it reported.
-fn run_as_administrator(action: &str) -> anyhow::Result<ExitCode> {
+/// Returns whether it worked.
+fn run_as_administrator(action: &str) -> anyhow::Result<bool> {
     let report =
         std::env::temp_dir().join(format!("vanishcam-{}-{action}.txt", std::process::id()));
     let _ = std::fs::remove_file(&report);
 
-    let code = if is_elevated() {
-        elevated(action, &report)?
+    let worked = if is_elevated() {
+        perform(action, &report)?
     } else {
         println!("Windows will ask for administrator permission.");
         let exe = HSTRING::from(std::env::current_exe()?.as_os_str());
@@ -308,7 +363,7 @@ fn run_as_administrator(action: &str) -> anyhow::Result<ExitCode> {
         if let Err(error) = unsafe { ShellExecuteExW(&mut info) } {
             if error.code() == ERROR_CANCELLED.to_hresult() {
                 println!("You said no to the administrator prompt. Nothing was changed.");
-                return Ok(ExitCode::FAILURE);
+                return Ok(false);
             }
             return Err(error).context("could not ask for administrator permission");
         }
@@ -319,11 +374,7 @@ fn run_as_administrator(action: &str) -> anyhow::Result<ExitCode> {
             }
             let _ = CloseHandle(info.hProcess);
         }
-        if exit == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        }
+        exit == 0
     };
 
     match std::fs::read_to_string(&report) {
@@ -331,7 +382,7 @@ fn run_as_administrator(action: &str) -> anyhow::Result<ExitCode> {
         Err(_) => println!("The administrator step left no report, so it probably did not run."),
     }
     let _ = std::fs::remove_file(&report);
-    Ok(code)
+    Ok(worked)
 }
 
 fn stop_background_first() {
@@ -352,12 +403,16 @@ pub fn camera_install() -> anyhow::Result<ExitCode> {
         );
     }
     stop_background_first();
-    run_as_administrator("install")
+    let worked = run_as_administrator("install")?;
+    if worked {
+        println!("Start VanishCam with `vanishcam start`.");
+    }
+    Ok(exit_code(worked))
 }
 
 pub fn camera_uninstall() -> anyhow::Result<ExitCode> {
     stop_background_first();
-    run_as_administrator("uninstall")
+    Ok(exit_code(run_as_administrator("uninstall")?))
 }
 
 pub fn camera_status() -> anyhow::Result<ExitCode> {
@@ -452,10 +507,7 @@ fn install(report: &mut String) -> anyhow::Result<()> {
 
     registration::register(&target.display().to_string())
         .map_err(|e| anyhow!("could not register the camera: {}", e.message()))?;
-    let _ = writeln!(
-        report,
-        "The VanishCam camera is registered. Start it with `vanishcam start`."
-    );
+    let _ = writeln!(report, "The VanishCam camera is registered in Windows.");
     Ok(())
 }
 
@@ -488,22 +540,28 @@ fn uninstall(report: &mut String) -> anyhow::Result<()> {
 /// administrator rights. It writes what happened to `report`, because its own
 /// window is hidden.
 pub fn elevated(action: &str, report_path: &Path) -> anyhow::Result<ExitCode> {
+    Ok(exit_code(perform(action, report_path)?))
+}
+
+/// Does the work of `action` and writes what happened to `report_path`.
+/// Returns whether it worked.
+fn perform(action: &str, report_path: &Path) -> anyhow::Result<bool> {
     let mut report = String::new();
     let result = match action {
         "install" => install(&mut report),
         "uninstall" => uninstall(&mut report),
         other => Err(anyhow!("unknown action `{other}`")),
     };
-    let code = match result {
-        Ok(()) => ExitCode::SUCCESS,
+    let worked = match result {
+        Ok(()) => true,
         Err(error) => {
             let _ = writeln!(report, "It did not work: {error:#}");
-            ExitCode::FAILURE
+            false
         }
     };
     std::fs::write(report_path, report)
         .with_context(|| format!("could not write {}", report_path.display()))?;
-    Ok(code)
+    Ok(worked)
 }
 
 // ----------------------------------------------------------------- self-test
@@ -813,23 +871,16 @@ pub fn doctor() -> anyhow::Result<ExitCode> {
         ),
     );
 
-    match registration::registered_path() {
-        Some(path) => {
-            let exists = Path::new(&path).exists();
-            check(exists, format!("camera registered at {path}"), format!("camera registered at {path}, but the file is gone. Run `vanishcam camera install`."));
-            if exists && bundled.exists() {
-                check(
-                    same_contents(&bundled, Path::new(&path)),
-                    String::from("registered camera part matches this download"),
-                    String::from("the registered camera part is a different version. Run `vanishcam camera install` to update it."),
-                );
-            }
-        }
-        None => check(
-            false,
+    // `vanishcam start` sets the camera up or updates it by itself, so a
+    // camera that is not ready yet is worth a note, not a problem.
+    match camera_setup() {
+        CameraSetup::Ready => check(
+            true,
+            format!("camera registered at {}", registration::registered_path().unwrap_or_default()),
             String::new(),
-            String::from("the camera is not registered. Run `vanishcam camera install`."),
         ),
+        CameraSetup::Missing => println!("  note     the camera is not added to Windows yet. `vanishcam start` does that the first time; it asks for administrator permission once."),
+        CameraSetup::Outdated => println!("  note     the camera in Windows is from a different version. `vanishcam start` updates it; it asks for administrator permission once."),
     }
 
     match camera_access_switched_off() {

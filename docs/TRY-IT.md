@@ -26,13 +26,16 @@ vanishcam.exe. The build is not signed yet. Choose "More info", then
 Try it
 ------
 
-  .\vanishcam doctor            checks what is in place
-  .\vanishcam camera install    registers the camera; asks for administrator
-                                permission, once
   .\vanishcam start             the camera now appears in camera lists
   .\vanishcam selftest          opens the camera the way an app would and
                                 checks the picture; it should say PASSED
   .\vanishcam status
+
+The first start adds the camera to Windows, and Windows asks for
+administrator permission. That happens once, and again only after you update
+VanishCam. If something is not right, this says what:
+
+  .\vanishcam doctor
 
 Then open the apps you use and choose the camera. Windows lists it as
 "VanishCam (Windows Virtual Camera)"; the words in brackets are added by

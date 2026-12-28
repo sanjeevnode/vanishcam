@@ -26,13 +26,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start the background program. "VanishCam" then appears in camera lists
+    /// Start VanishCam. The first time, it also adds the camera to Windows,
+    /// which asks for administrator permission once
     Start,
     /// Stop the background program. "VanishCam" goes from camera lists
     Stop,
     /// Show what VanishCam is doing right now
     Status,
-    /// Register or remove the VanishCam camera in Windows
+    /// Add, update or remove the VanishCam camera in Windows by hand
     Camera {
         #[command(subcommand)]
         action: CameraAction,
@@ -56,7 +57,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum CameraAction {
-    /// Register the camera. Asks for administrator permission, once
+    /// Add or update the camera. `vanishcam start` does this by itself when needed
     Install,
     /// Remove the camera. Asks for administrator permission
     Uninstall,

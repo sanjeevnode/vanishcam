@@ -117,12 +117,14 @@ jobs:
             try { New-Item -Path $key -Force -ErrorAction Stop | Out-Null; Set-ItemProperty -Path $key -Name Value -Value Allow -ErrorAction Stop; Write-Host "allowed  $key" }
             catch { Write-Host "could not set $key : $($_.Exception.Message)" }
           }
-      - name: "Camera: install"
-        run: dist\vanishcam\vanishcam.exe camera install
+      # Nothing is installed yet. Doctor must say so without calling it a
+      # problem, and start must set the camera up by itself.
+      - name: "Camera: doctor, before anything is set up"
+        run: dist\vanishcam\vanishcam.exe doctor
+      - name: "Camera: start, which adds the camera to Windows the first time"
+        run: dist\vanishcam\vanishcam.exe start
       - name: "Camera: doctor"
         run: dist\vanishcam\vanishcam.exe doctor
-      - name: "Camera: start"
-        run: dist\vanishcam\vanishcam.exe start
       - name: "Camera: self-test"
         run: dist\vanishcam\vanishcam.exe selftest
       - name: "Camera: status"
@@ -156,10 +158,12 @@ jobs:
           }
           Write-Host "DIRECTSHOW: listed and delivering frames"
 
-      # A second round proves the camera can go and come back.
-      - name: "Camera: stop, start again, self-test again"
+      # A second round proves the camera can go and come back, and that
+      # setting it up by hand when it is already there changes nothing.
+      - name: "Camera: stop, install by hand, start again, self-test again"
         run: |
           dist\vanishcam\vanishcam.exe stop
+          dist\vanishcam\vanishcam.exe camera install
           dist\vanishcam\vanishcam.exe start
           dist\vanishcam\vanishcam.exe selftest
       - name: "Camera: stop"
@@ -212,11 +216,11 @@ jobs:
           2. Open a terminal in the \`vanishcam\` folder and run:
 
              \`\`\`
-             .\\vanishcam doctor
-             .\\vanishcam camera install
              .\\vanishcam start
              .\\vanishcam selftest
              \`\`\`
+
+             The first start adds the camera to Windows and asks for administrator permission once.
 
           3. In your app, choose the camera "VanishCam (Windows Virtual Camera)".
 

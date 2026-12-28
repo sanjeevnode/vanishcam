@@ -10,13 +10,13 @@ VanishCam is a small Windows 11 program that sits between your webcam and your m
 
 | | |
 |---|---|
-| `vanishcam camera install` | Registers the VanishCam camera in Windows. Asks for administrator permission, once |
-| `vanishcam start` | Starts the background program. The camera appears in camera lists as "VanishCam (Windows Virtual Camera)" and shows a test card |
+| `vanishcam start` | Starts the background program. The camera appears in camera lists as "VanishCam (Windows Virtual Camera)" and shows a test card. The first time, and after an update, it adds the camera to Windows, which asks for administrator permission once |
 | `vanishcam status` | What it is doing, and whether an app is using the camera |
 | `vanishcam selftest` | Opens the camera the way an app would, in both formats it offers, and checks the picture |
 | `vanishcam doctor` | Checks that everything it needs is in place |
 | `vanishcam logs` | The end of the logs |
 | `vanishcam stop` | Stops it. The camera goes from camera lists |
+| `vanishcam camera install` | Adds or updates the camera by hand. `start` does this by itself when needed |
 | `vanishcam camera uninstall` | Removes the camera from Windows |
 
 ## Download
