@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Checks and tests (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Libraries MediaPipe needs on Linux
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgles2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The camera only exists on Windows, but its code can be checked from here.
+      - name: Lint the Windows-only code
+        run: >
+          cargo clippy --locked --target x86_64-pc-windows-msvc
+          -p vanishcam -p vanishcam-camera-source -p vanishcam-camera-link -p vanishcam-engine
+          -- -D warnings
+      - uses: actions/cache@v4
+        with:
+          path: vendor
+          key: vendor-linux-${{ hashFiles('xtask/src/main.rs') }}
+      - name: Fetch MediaPipe, the models and the test photo
+        run: cargo xtask fetch
+      - name: Test
+        run: cargo test --workspace --locked
+
+  windows:
+    name: Build, test and try the camera (Windows)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: vendor
+          key: vendor-windows-${{ hashFiles('xtask/src/main.rs') }}
+      - name: Fetch MediaPipe, the models and the test photo
+        run: cargo xtask fetch
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build the release folder
+        run: cargo xtask dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vanishcam-windows-x64
+          path: dist/vanishcam
+          if-no-files-found: error
+
+      # From here on the real camera is exercised. A build machine is not a
+      # desktop PC and may have no camera service at all, so a failure here
+      # is reported but does not fail the build.
+      - name: "Camera: doctor before installing"
+        continue-on-error: true
+        run: dist\vanishcam\vanishcam.exe doctor
+      - name: "Camera: install"
+        continue-on-error: true
+        run: dist\vanishcam\vanishcam.exe camera install
+      - name: "Camera: start"
+        continue-on-error: true
+        run: dist\vanishcam\vanishcam.exe start
+      - name: "Camera: self-test"
+        id: selftest
+        continue-on-error: true
+        run: dist\vanishcam\vanishcam.exe selftest
+      - name: "Camera: status"
+        if: always()
+        continue-on-error: true
+        run: dist\vanishcam\vanishcam.exe status
+      - name: "Camera: stop"
+        if: always()
+        continue-on-error: true
+        run: dist\vanishcam\vanishcam.exe stop
+      - name: "Camera: logs"
+        if: always()
+        continue-on-error: true
+        run: dist\vanishcam\vanishcam.exe logs
+      - name: "Camera: result"
+        if: always()
+        shell: bash
+        run: |
+          if [ "${{ steps.selftest.outcome }}" = "success" ]; then
+            echo "### Camera self-test passed on this build machine" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Camera self-test did not pass on this build machine" >> "$GITHUB_STEP_SUMMARY"
+            echo "The build itself is fine. See the Camera steps for why; a build machine may simply have no camera service." >> "$GITHUB_STEP_SUMMARY"
+          fi

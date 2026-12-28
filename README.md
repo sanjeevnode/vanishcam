@@ -1,1 +1,67 @@
-# vanishcam-
+# VanishCam
+
+Disappear from your camera with a gesture.
+
+VanishCam is a small Windows 11 program that sits between your webcam and your meeting app. Touch two fingers to your forehead and you dissolve into particles and are gone; the room stays. Do it again and you come back. Apps see it as a normal camera called "VanishCam". It runs in the background, is controlled from the terminal, and nothing leaves your PC.
+
+**Status: early.** The camera itself is being proven first. Today the "VanishCam" camera shows a moving test card. The webcam, the outline, the gestures and the effect come next.
+
+## What works now
+
+| | |
+|---|---|
+| `vanishcam camera install` | Registers the VanishCam camera in Windows. Asks for administrator permission, once |
+| `vanishcam start` | Starts the background program. "VanishCam" appears in camera lists and shows a test card |
+| `vanishcam status` | What it is doing, and whether an app is using the camera |
+| `vanishcam selftest` | Opens the camera the way an app would and checks the picture |
+| `vanishcam doctor` | Checks that everything it needs is in place |
+| `vanishcam logs` | The end of the logs |
+| `vanishcam stop` | Stops it. The camera goes from camera lists |
+| `vanishcam camera uninstall` | Removes the camera from Windows |
+
+To try a build, download `vanishcam-windows-x64` from the latest run under [Actions](https://github.com/sanjeevnode/vanishcam/actions) and follow the `README.txt` inside.
+
+## How it is put together
+
+```
+crates/
+  camera-link/     what the two sides agree on: names, sizes, the shared-memory layout
+  camera-source/   the camera part: vanishcam_camera.dll, loaded by Windows' camera service
+  engine/          frames in, frames out; for now a test card
+  mediapipe/       Rust bindings to MediaPipe's C library: outline, hands, face
+  app/             vanishcam.exe: the commands and the background program
+xtask/             chores: fetch MediaPipe and the models, assemble a release folder
+```
+
+Windows 11 lets a program add a camera, but the frames must come from a component that Windows loads into its own camera service. That is `vanishcam_camera.dll`. The background program writes each finished frame into a block of shared memory, and the camera part hands it to whichever app has the camera open. When no fresh frame is there, the camera shows a plain card. It never shows the raw webcam by accident.
+
+## Building
+
+You need [Rust](https://rustup.rs). On Linux, also `libegl1` and `libgles2` for the MediaPipe tests.
+
+```
+cargo xtask fetch        # MediaPipe 0.10.33, the models and the test photo, each checked against a known SHA-256
+cargo test --workspace
+cargo xtask dist         # Windows only: builds the release folder in dist/vanishcam
+```
+
+The engine and the bindings build and test on Linux. The camera only exists on Windows, but its code is type-checked from Linux:
+
+```
+cargo clippy --target x86_64-pc-windows-msvc -p vanishcam -p vanishcam-camera-source -- -D warnings
+```
+
+## Nothing leaves your PC
+
+VanishCam makes no network connections.
+
+It uses MediaPipe for vision, pinned to version **0.10.33** on purpose. From 0.10.35 on, MediaPipe's library reports usage to Google and has no switch to turn that off. 0.10.33 is the last release without it: its Windows library does not link a networking library at all, and a traced test run on Linux made no network calls. `cargo xtask fetch` refuses any MediaPipe library that contains the logging address or a Windows networking library.
+
+## Thanks
+
+- [MediaPipe](https://github.com/google-ai-edge/mediapipe) (Apache 2.0) for the vision models and library.
+- Simon Mourier's [VCamSample](https://github.com/smourier/VCamSample) (MIT), the public sample for the Windows 11 virtual camera API, which the camera part follows in structure.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
