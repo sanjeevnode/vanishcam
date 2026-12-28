@@ -93,8 +93,13 @@ pub fn render_nv12(out: &mut [u8], width: usize, height: usize, frame: u64) {
     canvas.fill(x, 0, line_w, strip_y, rgb_to_yuv(255, 255, 255));
 }
 
-/// Mean brightness of a small square centred on each bar, a third of the way down.
-pub fn bar_brightness(nv12: &[u8], width: usize, height: usize) -> [u8; 8] {
+/// Mean brightness of a small square centred on each bar, a third of the way
+/// down. `luma` gives the brightness of one pixel, so any format can be checked.
+pub fn bar_brightness_by(
+    luma: impl Fn(usize, usize) -> u8,
+    width: usize,
+    height: usize,
+) -> [u8; 8] {
     let bar_w = width / BARS.len();
     let cy = height / 3;
     let mut out = [0u8; 8];
@@ -104,7 +109,7 @@ pub fn bar_brightness(nv12: &[u8], width: usize, height: usize) -> [u8; 8] {
         let mut n = 0u32;
         for y in cy - 4..cy + 4 {
             for x in cx - 4..cx + 4 {
-                sum += nv12[y * width + x] as u32;
+                sum += luma(x, y) as u32;
                 n += 1;
             }
         }
@@ -118,11 +123,12 @@ pub fn bar_brightness(nv12: &[u8], width: usize, height: usize) -> [u8; 8] {
 ///
 /// The sweeping line can sit on one bar's sample point, so one bar may be
 /// brighter than expected; the check allows for that.
-pub fn looks_like_test_card(nv12: &[u8], width: usize, height: usize) -> bool {
-    if nv12.len() < width * height {
-        return false;
-    }
-    let got = bar_brightness(nv12, width, height);
+pub fn looks_like_test_card_by(
+    luma: impl Fn(usize, usize) -> u8,
+    width: usize,
+    height: usize,
+) -> bool {
+    let got = bar_brightness_by(luma, width, height);
     let want: Vec<u8> = BARS
         .iter()
         .map(|c| rgb_to_yuv(c[0], c[1], c[2]).0)
@@ -136,7 +142,7 @@ pub fn looks_like_test_card(nv12: &[u8], width: usize, height: usize) -> bool {
 }
 
 /// Reads the frame counter back from the squares along the bottom.
-pub fn read_counter(nv12: &[u8], width: usize, height: usize) -> u64 {
+pub fn read_counter_by(luma: impl Fn(usize, usize) -> u8, width: usize, height: usize) -> u64 {
     let strip_h = height / 9;
     let strip_y = height - strip_h;
     let cell = width / (COUNTER_BITS * 2 + 1);
@@ -145,9 +151,32 @@ pub fn read_counter(nv12: &[u8], width: usize, height: usize) -> u64 {
     for bit in 0..COUNTER_BITS {
         let x = ((cell + bit * 2 * cell) & !1) + size / 2;
         let y = ((strip_y + (strip_h - size) / 2) & !1) + size / 2;
-        value = (value << 1) | u64::from(nv12[y * width + x] > 128);
+        value = (value << 1) | u64::from(luma(x, y) > 128);
     }
     value
+}
+
+/// [`bar_brightness_by`] for an NV12 picture.
+pub fn bar_brightness(nv12: &[u8], width: usize, height: usize) -> [u8; 8] {
+    bar_brightness_by(|x, y| nv12[y * width + x], width, height)
+}
+
+/// [`looks_like_test_card_by`] for an NV12 picture.
+pub fn looks_like_test_card(nv12: &[u8], width: usize, height: usize) -> bool {
+    nv12.len() >= width * height
+        && looks_like_test_card_by(|x, y| nv12[y * width + x], width, height)
+}
+
+/// [`read_counter_by`] for an NV12 picture.
+pub fn read_counter(nv12: &[u8], width: usize, height: usize) -> u64 {
+    read_counter_by(|x, y| nv12[y * width + x], width, height)
+}
+
+/// Brightness of one pixel of a BGRA picture (the layout Windows calls RGB32)
+/// stored top row first with `stride` bytes per row.
+pub fn bgra_luma(bgra: &[u8], stride: usize, x: usize, y: usize) -> u8 {
+    let px = &bgra[y * stride + x * 4..][..3];
+    rgb_to_yuv(px[2], px[1], px[0]).0
 }
 
 #[cfg(test)]
@@ -187,6 +216,25 @@ mod tests {
         for n in [0u64, 1, 2, 255, 12345, 65535] {
             render_nv12(&mut frame, W, H, n);
             assert_eq!(read_counter(&frame, W, H), n);
+        }
+    }
+
+    #[test]
+    fn the_card_is_recognised_after_conversion_to_bgra() {
+        let mut frame = vec![0u8; FRAME_BYTES];
+        let mut bgra = vec![0u8; W * H * 4];
+        for n in [3u64, 777] {
+            render_nv12(&mut frame, W, H, n);
+            vanishcam_camera_link::pixels::nv12_to_bgra(&frame, W, H, &mut bgra, W * 4);
+            assert!(looks_like_test_card_by(
+                |x, y| bgra_luma(&bgra, W * 4, x, y),
+                W,
+                H
+            ));
+            assert_eq!(
+                read_counter_by(|x, y| bgra_luma(&bgra, W * 4, x, y), W, H),
+                n
+            );
         }
     }
 

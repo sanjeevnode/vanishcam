@@ -124,18 +124,28 @@ fn send_frames(shared: &Shared) {
     let mut frame = vec![0u8; FRAME_BYTES];
     let mut sent = 0u64;
     let mut last_open_attempt: Option<Instant> = None;
+    let mut last_open_error: Option<String> = None;
     let mut next_frame = Instant::now();
     let mut was_watched = false;
 
     while !shared.stop.load(Ordering::SeqCst) {
         // The camera part creates the memory the first time an app opens the
-        // camera, so keep looking for it.
+        // camera, so keep looking for it. Looking is cheap, and a short wait
+        // here is a short wait before the app sees our picture.
         if !link.is_open()
-            && last_open_attempt.is_none_or(|at| at.elapsed() > Duration::from_millis(250))
+            && last_open_attempt.is_none_or(|at| at.elapsed() > Duration::from_millis(50))
         {
             last_open_attempt = Some(Instant::now());
-            if link.open() {
-                log!("shared memory opened");
+            match link.open() {
+                Ok(()) => log!("shared memory opened"),
+                Err(reason) => {
+                    // "Not found" is normal until an app opens the camera.
+                    // Anything else is worth a line, once.
+                    if !reason.is_empty() && last_open_error.as_deref() != Some(reason.as_str()) {
+                        log!("shared memory could not be opened: {reason}");
+                        last_open_error = Some(reason);
+                    }
+                }
             }
         }
 

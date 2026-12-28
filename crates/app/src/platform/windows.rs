@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_CANCELLED, E_ACCESSDENIED, HANDLE, REGDB_E_CLASSNOTREG, WAIT_OBJECT_0,
+    CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, E_ACCESSDENIED, HANDLE,
+    REGDB_E_CLASSNOTREG, WAIT_OBJECT_0,
 };
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
@@ -112,14 +113,18 @@ impl FrameLink {
         self.mapping.is_some()
     }
 
-    /// Opens the memory once the camera part has created it.
-    pub fn open(&mut self) -> bool {
-        if let Ok(mapping) = Mapping::open() {
-            if mapping.link().is_compatible() {
+    /// Opens the memory once the camera part has created it. The error is
+    /// empty when the memory simply is not there yet.
+    pub fn open(&mut self) -> Result<(), String> {
+        match Mapping::open() {
+            Ok(mapping) if mapping.link().is_compatible() => {
                 self.mapping = Some(mapping);
+                Ok(())
             }
+            Ok(_) => Err(String::from("it was made by a different version of the camera part; run `vanishcam camera install`")),
+            Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Err(String::new()),
+            Err(error) => Err(format!("{} [{:?}]", error.message(), error.code())),
         }
-        self.is_open()
     }
 
     pub fn is_watched(&self, now: i64) -> bool {
@@ -503,6 +508,24 @@ pub fn elevated(action: &str, report_path: &Path) -> anyhow::Result<ExitCode> {
 
 // ----------------------------------------------------------------- self-test
 
+/// The two picture formats the camera offers.
+#[derive(Clone, Copy)]
+enum Format {
+    /// What the Windows camera stack prefers.
+    Nv12,
+    /// What some older apps ask for. The camera part converts to it.
+    Rgb32,
+}
+
+impl Format {
+    fn name(self) -> &'static str {
+        match self {
+            Format::Nv12 => "NV12",
+            Format::Rgb32 => "RGB32",
+        }
+    }
+}
+
 struct Reading {
     cameras: Vec<String>,
     format: String,
@@ -540,8 +563,8 @@ fn is_our_camera(listed: &str) -> bool {
 }
 
 /// Opens the VanishCam camera exactly as an app would, through Windows'
-/// camera service, and reads frames from it.
-unsafe fn read_camera(wanted: u32) -> anyhow::Result<Reading> {
+/// camera service, and reads frames from it in the given format.
+unsafe fn read_camera(wanted: u32, format: Format) -> anyhow::Result<Reading> {
     unsafe {
         let mut attributes = None;
         MFCreateAttributes(&mut attributes, 1)?;
@@ -580,17 +603,22 @@ unsafe fn read_camera(wanted: u32) -> anyhow::Result<Reading> {
             .context("the camera could not be read")?;
         let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
-        let nv12 = MFCreateMediaType()?;
-        nv12.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        nv12.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+        let subtype = match format {
+            Format::Nv12 => MFVideoFormat_NV12,
+            Format::Rgb32 => MFVideoFormat_RGB32,
+        };
+        let asked = MFCreateMediaType()?;
+        asked.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        asked.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
         reader
-            .SetCurrentMediaType(stream, None, &nv12)
-            .context("the camera does not offer NV12")?;
+            .SetCurrentMediaType(stream, None, &asked)
+            .with_context(|| format!("the camera does not offer {}", format.name()))?;
         let current = reader.GetCurrentMediaType(stream)?;
         let size = current.GetUINT64(&MF_MT_FRAME_SIZE)?;
         let rate = current.GetUINT64(&MF_MT_FRAME_RATE)?;
-        let format = format!(
-            "NV12 {}x{} at {} frames per second",
+        let described = format!(
+            "{} {}x{} at {} frames per second",
+            format.name(),
             size >> 32,
             size as u32,
             (rate >> 32) as u32 / (rate as u32).max(1)
@@ -600,7 +628,7 @@ unsafe fn read_camera(wanted: u32) -> anyhow::Result<Reading> {
         let started = Instant::now();
         let mut reading = Reading {
             cameras,
-            format,
+            format: described,
             frames: 0,
             seconds: 0.0,
             test_cards: 0,
@@ -617,11 +645,28 @@ unsafe fn read_camera(wanted: u32) -> anyhow::Result<Reading> {
             let mut data = core::ptr::null_mut();
             let mut length = 0u32;
             buffer.Lock(&mut data, None, Some(&mut length))?;
-            if !data.is_null() && length as usize >= FRAME_BYTES {
-                let pixels = core::slice::from_raw_parts(data, FRAME_BYTES);
-                if testcard::looks_like_test_card(pixels, w, h) {
+            let needed = match format {
+                Format::Nv12 => FRAME_BYTES,
+                Format::Rgb32 => w * h * 4,
+            };
+            if !data.is_null() && length as usize >= needed {
+                let pixels = core::slice::from_raw_parts(data, needed);
+                let (is_card, counter) = match format {
+                    Format::Nv12 => (
+                        testcard::looks_like_test_card(pixels, w, h),
+                        testcard::read_counter(pixels, w, h),
+                    ),
+                    Format::Rgb32 => {
+                        let luma = |x: usize, y: usize| testcard::bgra_luma(pixels, w * 4, x, y);
+                        (
+                            testcard::looks_like_test_card_by(luma, w, h),
+                            testcard::read_counter_by(luma, w, h),
+                        )
+                    }
+                };
+                if is_card {
                     reading.test_cards += 1;
-                    reading.counters.push(testcard::read_counter(pixels, w, h));
+                    reading.counters.push(counter);
                 }
             }
             buffer.Unlock()?;
@@ -633,16 +678,16 @@ unsafe fn read_camera(wanted: u32) -> anyhow::Result<Reading> {
     }
 }
 
-pub fn selftest() -> anyhow::Result<ExitCode> {
+/// Reads the camera in one format and prints what came back. True on a pass.
+fn selftest_in(format: Format) -> bool {
     const WANTED: u32 = 60;
-    println!("Opening the {CAMERA_NAME} camera the way an app would...");
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let result = unsafe {
             let com = CoInitializeEx(None, COINIT_MULTITHREADED);
             let result = match MFStartup(MF_VERSION, MFSTARTUP_FULL) {
                 Ok(()) => {
-                    let result = read_camera(WANTED);
+                    let result = read_camera(WANTED, format);
                     let _ = MFShutdown();
                     result
                 }
@@ -662,14 +707,12 @@ pub fn selftest() -> anyhow::Result<ExitCode> {
     let reading = match receiver.recv_timeout(Duration::from_secs(30)) {
         Ok(Ok(reading)) => reading,
         Ok(Err(error)) => {
-            println!("FAILED: {error:#}");
-            println!("`vanishcam logs` shows what the camera part saw.");
-            return Ok(ExitCode::FAILURE);
+            println!("  FAILED: {error:#}");
+            return false;
         }
         Err(_) => {
-            println!("FAILED: the camera opened but gave no answer within 30 seconds.");
-            println!("`vanishcam logs` shows what the camera part saw.");
-            return Ok(ExitCode::FAILURE);
+            println!("  FAILED: the camera opened but gave no answer within 30 seconds.");
+            return false;
         }
     };
 
@@ -703,18 +746,39 @@ pub fn selftest() -> anyhow::Result<ExitCode> {
     // The first frames can be the plain card, shown until VanishCam's own frames arrive.
     let mostly_test_card = reading.test_cards * 10 >= reading.frames * 7;
     if enough_frames && mostly_test_card && moving >= 5 {
-        println!("PASSED: the camera shows VanishCam's picture.");
-        return Ok(ExitCode::SUCCESS);
+        println!("  PASSED");
+        return true;
     }
     if !enough_frames {
-        println!("FAILED: the camera gave too few frames.");
+        println!("  FAILED: the camera gave too few frames.");
     } else if reading.test_cards == 0 {
-        println!("FAILED: the camera works, but shows its plain card instead of VanishCam's picture. Frames are not getting across from the background program.");
+        println!(
+            "  FAILED: the camera works, but shows its plain card instead of VanishCam's picture. Frames are not getting across from the background program."
+        );
     } else {
-        println!("FAILED: the picture arrives only some of the time, or does not move.");
+        println!("  FAILED: the picture arrives only some of the time, or does not move.");
     }
-    println!("`vanishcam logs` shows what both sides saw.");
-    Ok(ExitCode::FAILURE)
+    false
+}
+
+pub fn selftest() -> anyhow::Result<ExitCode> {
+    let mut passed = true;
+    for format in [Format::Nv12, Format::Rgb32] {
+        println!(
+            "Opening the {CAMERA_NAME} camera the way an app would, asking for {}...",
+            format.name()
+        );
+        passed &= selftest_in(format);
+        // Give the camera a moment to settle between readers.
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    if passed {
+        println!("PASSED: the camera shows VanishCam's picture in both formats.");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        println!("FAILED. `vanishcam logs` shows what both sides saw.");
+        Ok(ExitCode::FAILURE)
+    }
 }
 
 // -------------------------------------------------------------------- doctor

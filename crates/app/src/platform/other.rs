@@ -24,8 +24,9 @@ impl FrameLink {
     pub fn is_open(&self) -> bool {
         false
     }
-    pub fn open(&mut self) -> bool {
-        false
+    /// The error is empty when the memory simply is not there yet.
+    pub fn open(&mut self) -> Result<(), String> {
+        Err(String::new())
     }
     pub fn is_watched(&self, _now: i64) -> bool {
         false

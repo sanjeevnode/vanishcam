@@ -11,9 +11,9 @@ VanishCam is a small Windows 11 program that sits between your webcam and your m
 | | |
 |---|---|
 | `vanishcam camera install` | Registers the VanishCam camera in Windows. Asks for administrator permission, once |
-| `vanishcam start` | Starts the background program. "VanishCam" appears in camera lists and shows a test card |
+| `vanishcam start` | Starts the background program. The camera appears in camera lists as "VanishCam (Windows Virtual Camera)" and shows a test card |
 | `vanishcam status` | What it is doing, and whether an app is using the camera |
-| `vanishcam selftest` | Opens the camera the way an app would and checks the picture |
+| `vanishcam selftest` | Opens the camera the way an app would, in both formats it offers, and checks the picture |
 | `vanishcam doctor` | Checks that everything it needs is in place |
 | `vanishcam logs` | The end of the logs |
 | `vanishcam stop` | Stops it. The camera goes from camera lists |
@@ -45,7 +45,9 @@ cargo test --workspace
 cargo xtask dist         # Windows only: builds the release folder in dist/vanishcam
 ```
 
-The engine and the bindings build and test on Linux. The camera only exists on Windows, but its code is type-checked from Linux:
+The engine and the bindings build and test on Linux. On every push, GitHub's Windows machine also installs the camera, starts it, and reads frames from it the way an app would.
+
+The camera only exists on Windows, but its code is type-checked from Linux:
 
 ```
 cargo clippy --target x86_64-pc-windows-msvc -p vanishcam -p vanishcam-camera-source -- -D warnings
