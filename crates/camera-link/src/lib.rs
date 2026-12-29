@@ -82,6 +82,11 @@ pub struct Header {
     frame_time: AtomicI64,
     reader_frames: AtomicU64,
     reader_time: AtomicI64,
+    /// How long a frame has been waiting when it is handed to an app, in
+    /// clock units, smoothed. Added after the rest, at the end, so that an
+    /// older camera part and a newer background program still agree on
+    /// everything before it.
+    reader_wait: AtomicI64,
 }
 
 const _: () = assert!(core::mem::size_of::<Header>() <= HEADER_BYTES);
@@ -107,6 +112,9 @@ pub struct Stats {
     pub writer_pid: u32,
     pub last_write: i64,
     pub last_delivery: i64,
+    /// How long a frame waits to be handed to an app, in clock units,
+    /// smoothed. Zero until the camera part has measured it.
+    pub wait: i64,
 }
 
 /// A view of the shared memory.
@@ -217,6 +225,37 @@ impl Link {
         h.reader_time.store(now, Ordering::SeqCst);
     }
 
+    /// The number of the newest whole frame and when it was written, or
+    /// `None` while one is being written. The camera part uses this to see a
+    /// new frame coming without copying it.
+    pub fn newest(&self) -> Option<(u64, i64)> {
+        let h = self.header();
+        let before = h.seq.load(Ordering::SeqCst);
+        if before % 2 == 1 {
+            return None;
+        }
+        let newest = (
+            h.frame_index.load(Ordering::SeqCst),
+            h.frame_time.load(Ordering::SeqCst),
+        );
+        (h.seq.load(Ordering::SeqCst) == before).then_some(newest)
+    }
+
+    /// Notes how long a new frame had been waiting when it was handed over.
+    pub fn note_wait(&self, now: i64) {
+        let h = self.header();
+        let waited = now
+            .saturating_sub(h.frame_time.load(Ordering::SeqCst))
+            .clamp(0, SECOND);
+        let before = h.reader_wait.load(Ordering::SeqCst);
+        let smoothed = if before == 0 {
+            waited
+        } else {
+            before + (waited - before) / 8
+        };
+        h.reader_wait.store(smoothed, Ordering::SeqCst);
+    }
+
     /// True while some app is pulling frames from the camera.
     pub fn is_watched(&self, now: i64) -> bool {
         let h = self.header();
@@ -232,6 +271,7 @@ impl Link {
             writer_pid: h.writer_pid.load(Ordering::SeqCst),
             last_write: h.frame_time.load(Ordering::SeqCst),
             last_delivery: h.reader_time.load(Ordering::SeqCst),
+            wait: h.reader_wait.load(Ordering::SeqCst),
         }
     }
 }
@@ -326,6 +366,44 @@ mod tests {
         assert!(link.is_watched(10 * SECOND + WATCHED_WINDOW));
         assert!(!link.is_watched(10 * SECOND + WATCHED_WINDOW + 1));
         assert_eq!(link.stats().frames_delivered, 1);
+    }
+
+    #[test]
+    fn a_new_frame_can_be_seen_coming_and_its_wait_is_measured() {
+        let mut block = Block::new();
+        let link = block.link();
+        link.init();
+        assert_eq!(link.newest(), Some((0, 0)), "nothing written yet");
+        assert_eq!(link.stats().wait, 0);
+
+        let frame = vec![7u8; FRAME_BYTES];
+        link.write_frame(&frame, 1_000_000, 1);
+        assert_eq!(link.newest(), Some((1, 1_000_000)));
+        // While the next one is being written there is nothing to hand over.
+        link.header().seq.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(link.newest(), None);
+        link.header().seq.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(link.newest(), Some((1, 1_000_000)));
+        // Handed over 4 ms after it was written.
+        link.note_wait(1_040_000);
+        assert_eq!(link.stats().wait, 40_000);
+        // Later frames are handed over at once: the figure follows, smoothly.
+        for index in 2..60 {
+            let written = 1_000_000 + index * FRAME_INTERVAL;
+            link.write_frame(&frame, written, 1);
+            assert_eq!(link.newest(), Some((index as u64, written)));
+            link.note_wait(written + 5_000);
+        }
+        let wait = link.stats().wait;
+        assert!(
+            (5_000..7_000).contains(&wait),
+            "about half a millisecond: {wait}"
+        );
+        // A clock that runs backwards, or a frame from long ago, cannot
+        // produce a wait that makes no sense.
+        link.note_wait(0);
+        link.note_wait(i64::MAX);
+        assert!((0..=SECOND).contains(&link.stats().wait));
     }
 
     #[test]

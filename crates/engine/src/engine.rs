@@ -9,7 +9,7 @@ use vanishcam_mediapipe::{
 use crate::background::{Background, Capture, Health};
 use crate::compositor::compose;
 use crate::effects::particles::{Direction, Dissolve};
-use crate::frame::{H, RGB_BYTES, W};
+use crate::frame::{halve, HALF_H, HALF_W, RGB_BYTES};
 use crate::mask::MaskMaker;
 use crate::state::{Refused, Trigger, Visibility};
 
@@ -140,6 +140,8 @@ struct CaptureJob {
 
 pub struct Engine {
     segmenter: Segmenter,
+    /// The picture at half size, which is what the outline model is given.
+    small: Vec<u8>,
     model_mask: Vec<f32>,
     mask: MaskMaker,
     background: Background,
@@ -161,7 +163,8 @@ impl Engine {
         background.set_learning(settings.learn);
         Ok(Engine {
             segmenter: mediapipe.segmenter(&files.segmenter)?,
-            model_mask: Vec::with_capacity(W * H),
+            small: vec![0; HALF_W * HALF_H * 3],
+            model_mask: Vec::with_capacity(HALF_W * HALF_H),
             mask: MaskMaker::default(),
             background,
             visibility: Visibility::Visible,
@@ -257,27 +260,33 @@ impl Engine {
             .map_or(0.0, |last| (now_ms - last).clamp(0, 500) as f32 / 1000.0);
         self.last_frame = Some(now_ms);
 
-        // Where is the person?
-        let outlined =
-            match self
-                .segmenter
-                .segment(live, W as u32, H as u32, now_ms, &mut self.model_mask)
-            {
-                Ok((w, h)) => {
-                    self.mask.update(
-                        &self.model_mask,
-                        w as usize,
-                        h as usize,
-                        self.settings.grow,
-                        self.settings.soften,
-                    );
-                    true
-                }
-                Err(_) => {
-                    self.mask.clear();
-                    false
-                }
-            };
+        // Where is the person? The model works on a small picture of its
+        // own, so it is given one at half size: there is a quarter as much to
+        // hand over and a quarter as much mask to take back, and it sees
+        // nothing less.
+        halve(live, &mut self.small);
+        let outlined = match self.segmenter.segment(
+            &self.small,
+            HALF_W as u32,
+            HALF_H as u32,
+            now_ms,
+            &mut self.model_mask,
+        ) {
+            Ok((w, h)) => {
+                self.mask.update(
+                    &self.model_mask,
+                    w as usize,
+                    h as usize,
+                    self.settings.grow,
+                    self.settings.soften,
+                );
+                true
+            }
+            Err(_) => {
+                self.mask.clear();
+                false
+            }
+        };
 
         let background_changed = self.step_capture(live, now_ms);
         self.background.update(live, &self.mask.alpha);

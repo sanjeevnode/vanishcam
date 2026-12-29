@@ -93,6 +93,11 @@ pub struct Status {
     pub fps: f32,
     /// Milliseconds spent on one frame.
     pub frame_ms: f32,
+    /// The delay VanishCam adds between the webcam and the app, in
+    /// milliseconds: from a frame arriving to it being ready, and from then
+    /// until it is handed to the app.
+    pub delay_work_ms: f32,
+    pub delay_wait_ms: f32,
     /// What is stopping the picture, if anything: no webcam, missing files.
     pub problem: Option<String>,
     /// The active gesture's command name.
@@ -216,4 +221,55 @@ pub fn answer(stream: Stream, handler: impl FnOnce(Request) -> Response) -> io::
     text.push('\n');
     stream.get_mut().write_all(text.as_bytes())?;
     stream.get_mut().flush()
+}
+
+impl Status {
+    /// The delay VanishCam adds between the webcam and the app, in words.
+    pub fn delay_words(&self) -> String {
+        let work = self.delay_work_ms;
+        if self.delay_wait_ms > 0.0 {
+            format!(
+                "VanishCam adds about {:.0} ms: {:.0} ms working on a frame, {:.0} ms until the app takes it",
+                work + self.delay_wait_ms,
+                work,
+                self.delay_wait_ms
+            )
+        } else {
+            format!("about {work:.0} ms working on a frame; the rest is measured once an app shows the camera")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_delay_is_told_in_two_parts_once_an_app_is_watching() {
+        let mut status = Status {
+            delay_work_ms: 14.4,
+            ..Status::default()
+        };
+        // Nothing has taken a frame yet, so only the work is known.
+        let words = status.delay_words();
+        assert!(
+            words.starts_with("about 14 ms working on a frame"),
+            "{words}"
+        );
+        assert!(words.contains("once an app shows the camera"), "{words}");
+
+        status.delay_wait_ms = 1.3;
+        let words = status.delay_words();
+        assert!(words.starts_with("VanishCam adds about 16 ms"), "{words}");
+        assert!(words.contains("14 ms working on a frame"), "{words}");
+        assert!(words.contains("1 ms until the app takes it"), "{words}");
+    }
+
+    #[test]
+    fn a_status_from_an_older_background_program_still_reads() {
+        // No delay figures in it: they come out as zero, not as an error.
+        let status: Status = serde_json::from_str(r#"{"version":"0.2.2","fps":30.0}"#).unwrap();
+        assert_eq!(status.delay_work_ms, 0.0);
+        assert_eq!(status.delay_wait_ms, 0.0);
+    }
 }

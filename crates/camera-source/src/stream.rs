@@ -52,6 +52,8 @@ struct State {
     card_tick: u64,
     delivered: u64,
     showing_card: bool,
+    /// The number of the last frame of VanishCam's that was handed over.
+    last_index: u64,
 }
 
 // Every COM pointer in here is a free-threaded Media Foundation object, and
@@ -269,6 +271,32 @@ impl Inner {
 
     /// Builds one sample and queues it. Returns `Ok(false)` when the stream is
     /// not running and the request is simply dropped.
+    /// Whether a frame of VanishCam's is waiting that has not been handed
+    /// over, or is about to be.
+    fn ahead(&self) -> Ahead {
+        let state = self.lock();
+        let Some(mapping) = &state.mapping else {
+            return Ahead::Quiet;
+        };
+        let link = mapping.link();
+        if !link.is_compatible() {
+            return Ahead::Quiet;
+        }
+        match link.newest() {
+            // Being written this moment.
+            None => Ahead::Soon,
+            Some((index, written)) => {
+                if index == 0 || clock::now().saturating_sub(written) > SENDING {
+                    Ahead::Quiet
+                } else if index != state.last_index {
+                    Ahead::New
+                } else {
+                    Ahead::Soon
+                }
+            }
+        }
+    }
+
     fn deliver(&self, token: Option<IUnknown>) -> Result<bool> {
         let (queue, sample) = {
             let mut state = self.lock();
@@ -346,7 +374,24 @@ impl State {
         if let Some(mapping) = &self.mapping {
             let link = mapping.link();
             if link.is_compatible() {
-                fresh = matches!(link.read_frame(&mut self.frame, now), Read::Fresh { .. });
+                // A frame caught half-written is not a reason to show the
+                // card: it is whole a moment later.
+                let mut read = link.read_frame(&mut self.frame, now);
+                for _ in 0..10 {
+                    if !matches!(read, Read::Busy) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    read = link.read_frame(&mut self.frame, clock::now());
+                }
+                if let Read::Fresh { index } = read {
+                    fresh = true;
+                    if index != self.last_index {
+                        // A frame not shown before: note how long it waited.
+                        self.last_index = index;
+                        link.note_wait(clock::now());
+                    }
+                }
                 link.mark_delivered(now);
             }
         }
@@ -467,18 +512,70 @@ unsafe fn write_pitched(
     Ok(())
 }
 
-/// Answers frame requests at a steady 30 a second until the channel closes.
+/// What the worker can see coming from VanishCam.
+enum Ahead {
+    /// A frame that has not been handed over yet.
+    New,
+    /// None yet, but VanishCam is sending: one is due any moment.
+    Soon,
+    /// VanishCam is not sending.
+    Quiet,
+}
+
+/// Frames are handed over no closer together than this. It is a little
+/// under one frame at 30 a second, so that a frame which comes a few
+/// milliseconds early is not kept waiting.
+const SOONEST: i64 = FRAME_INTERVAL - 50_000;
+/// With VanishCam sending but no new frame for this long, the last one is
+/// handed over again, so the app is never left with nothing.
+const LONGEST: i64 = 3 * FRAME_INTERVAL;
+/// VanishCam counts as sending while its last frame is no older than this.
+const SENDING: i64 = 5 * FRAME_INTERVAL;
+
+/// Answers frame requests until the channel closes, handing each frame over
+/// as soon as VanishCam has made it.
+///
+/// The worker used to keep time by a clock of its own, 30 a second. Its
+/// beat and VanishCam's were not in step, so a finished frame waited for the
+/// next beat: half a frame on average, almost a whole one at worst, and now
+/// and then a frame was shown twice or not at all. Now it waits for the
+/// frame, which takes that delay away. With nothing coming from VanishCam it
+/// keeps the even 30 a second, for the card.
 fn worker(inner: Arc<Inner>, requests: Receiver<Request>) {
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let mut next_due = 0i64;
+    let mut last = 0i64;
     while let Ok(Request(token)) = requests.recv() {
         let now = unsafe { MFGetSystemTime() };
         if next_due > now {
             std::thread::sleep(Duration::from_micros(((next_due - now) / 10) as u64));
         }
-        // Keep an even rhythm, but never try to catch up after a long pause.
+        // Look for a frame not shown yet, a millisecond at a time.
+        let mut quiet = false;
+        loop {
+            match inner.ahead() {
+                Ahead::New => break,
+                Ahead::Quiet => {
+                    quiet = true;
+                    break;
+                }
+                Ahead::Soon => {
+                    if unsafe { MFGetSystemTime() } - last >= LONGEST {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
         let now = unsafe { MFGetSystemTime() };
-        next_due = next_due.max(now - FRAME_INTERVAL) + FRAME_INTERVAL;
+        last = now;
+        next_due = if quiet {
+            // Keep an even rhythm, but never try to catch up after a long
+            // pause.
+            next_due.max(now - FRAME_INTERVAL) + FRAME_INTERVAL
+        } else {
+            now + SOONEST
+        };
 
         // Every sample can be in use for a moment; wait briefly for one.
         let mut attempt = 0;
@@ -546,6 +643,7 @@ impl MediaStream {
                     card_tick: 0,
                     delivered: 0,
                     showing_card: true,
+                    last_index: 0,
                 }),
                 requests: Mutex::new(None),
             });

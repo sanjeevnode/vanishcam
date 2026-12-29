@@ -278,6 +278,14 @@ impl FrameLink {
             .map_or(0, |m| m.link().stats().frames_delivered)
     }
 
+    /// How long a frame waits to be handed to an app, in milliseconds, as
+    /// the camera part measures it. Zero until it has.
+    pub fn wait_ms(&self) -> f32 {
+        self.mapping
+            .as_ref()
+            .map_or(0.0, |m| m.link().stats().wait as f32 / 10_000.0)
+    }
+
     pub fn write(&self, frame: &[u8], now: i64) {
         if let Some(mapping) = &self.mapping {
             mapping.link().write_frame(frame, now, std::process::id());
@@ -1309,6 +1317,7 @@ unsafe fn run_end_to_end(person: &str, empty_room: &str) -> anyhow::Result<()> {
             "  Speed         {:.1} frames per second, {:.0} ms a frame",
             status.fps, status.frame_ms
         );
+        println!("  Delay         {}", status.delay_words());
 
         // And with no photo at all. The room is forgotten, the person has
         // been in the picture all along, and they still vanish: into the

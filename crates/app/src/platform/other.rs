@@ -34,6 +34,9 @@ impl FrameLink {
     pub fn frames_shown(&self) -> u64 {
         0
     }
+    pub fn wait_ms(&self) -> f32 {
+        0.0
+    }
     pub fn write(&self, _frame: &[u8], _now: i64) {}
 }
 

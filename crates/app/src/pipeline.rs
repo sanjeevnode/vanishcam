@@ -59,6 +59,10 @@ pub struct Live {
     pub capture_problem: Option<String>,
     pub fps: f32,
     pub frame_ms: f32,
+    /// The delay VanishCam adds, in milliseconds: working on a frame, and
+    /// the frame waiting to be handed to the app.
+    pub delay_work_ms: f32,
+    pub delay_wait_ms: f32,
     pub problem: Option<String>,
     pub gesture: String,
     pub gestures_on: bool,
@@ -287,6 +291,9 @@ struct Pipeline {
     counted: u32,
     fps: f32,
     frame_ms: f32,
+    /// From a frame arriving from the webcam to it being handed to the
+    /// camera part, in milliseconds, smoothed.
+    delay_work_ms: f32,
 }
 
 impl Pipeline {
@@ -337,6 +344,7 @@ impl Pipeline {
             counted: 0,
             fps: 0.0,
             frame_ms: 0.0,
+            delay_work_ms: 0.0,
         }
     }
 
@@ -651,8 +659,11 @@ impl Pipeline {
             return;
         };
 
-        match source.next(Duration::from_millis(250), &mut self.live_rgb) {
-            Ok(true) => {
+        let got = source
+            .next(Duration::from_millis(250), &mut self.live_rgb)
+            .map(|came| came.then(|| source.taken_at()));
+        match got {
+            Ok(Some(taken)) => {
                 let began = Instant::now();
                 self.last_picture_at = began;
                 let now_ms = self.now_ms();
@@ -670,11 +681,27 @@ impl Pipeline {
                     }
                     rgb_to_nv12(&self.out_rgb, W, H, &mut self.frame);
                     self.have_frame = true;
-                    if previewed {
-                        self.preview.publish(&self.out_rgb);
-                    }
+                }
+                // The frame goes out before anything else is done with it:
+                // whatever comes after would only make it late.
+                if self.have_frame {
+                    self.send(watched);
+                    let took = ((clock::now() - taken) as f32 / 10_000.0).clamp(0.0, 1000.0);
+                    self.delay_work_ms = if self.delay_work_ms == 0.0 {
+                        took
+                    } else {
+                        self.delay_work_ms + 0.1 * (took - self.delay_work_ms)
+                    };
+                } else {
+                    // The outline failed while the person is hidden, and
+                    // there is no earlier frame to hold: show the room.
+                    self.show_fallback(watched);
+                }
+                if report.safe_to_show && previewed {
+                    self.preview.publish(&self.out_rgb);
                 }
                 if report.background_changed {
+                    let engine = self.engine.as_ref().expect("checked above");
                     match engine.background().save(&paths::background_file()) {
                         Ok(()) => log!("background captured and saved"),
                         Err(error) => log!("background captured, but could not be saved: {error}"),
@@ -686,15 +713,8 @@ impl Pipeline {
                 } else {
                     self.frame_ms + 0.1 * (spent - self.frame_ms)
                 };
-                if self.have_frame {
-                    self.send(watched);
-                } else {
-                    // The outline failed while the person is hidden, and
-                    // there is no earlier frame to hold: show the room.
-                    self.show_fallback(watched);
-                }
             }
-            Ok(false) => {
+            Ok(None) => {
                 if self.last_picture_at.elapsed() > QUIET_FOR {
                     // A webcam that has gone quiet is treated as gone, so the
                     // picture does not stay frozen with no word of why.
@@ -940,6 +960,16 @@ impl Pipeline {
         live.capture_problem = capture_problem;
         live.fps = self.fps;
         live.frame_ms = self.frame_ms;
+        live.delay_work_ms = if self.fps > 0.0 {
+            self.delay_work_ms
+        } else {
+            0.0
+        };
+        live.delay_wait_ms = if self.fps > 0.0 {
+            self.link.wait_ms()
+        } else {
+            0.0
+        };
         live.problem = problem;
         live.gesture = self.settings.gesture.clone();
         live.gestures_on =

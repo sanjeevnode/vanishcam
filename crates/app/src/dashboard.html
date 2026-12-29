@@ -244,6 +244,7 @@
     if (s.capture !== "idle" && s.capture !== "done") row(list, "Capture", s.capture_problem ? "Failed: " + s.capture_problem : s.capture, s.capture_problem ? "bad" : "");
     row(list, "Gesture", s.gestures_on ? s.gesture + (s.tracking_rate > 0 ? ", " + s.hands + " hand(s) seen" : "") : s.gesture + ", switched off", s.gestures_on ? "" : "warn");
     if (s.fps > 0) row(list, "Speed", s.fps.toFixed(1) + " frames a second, " + Math.round(s.frame_ms) + " ms a frame");
+    if (s.fps > 0) row(list, "Delay", "About " + Math.round(s.delay_work_ms + s.delay_wait_ms) + " ms added by VanishCam" + (s.delay_wait_ms > 0 ? "" : ", not counting the wait for an app"));
     if (s.overlay) row(list, "Overlay", "On: others see it too", "warn");
     if (s.problem) row(list, "Problem", s.problem, "bad");
 
