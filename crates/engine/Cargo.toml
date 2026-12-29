@@ -9,3 +9,8 @@ publish.workspace = true
 
 [dependencies]
 vanishcam-camera-link.workspace = true
+vanishcam-mediapipe.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

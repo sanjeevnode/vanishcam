@@ -62,6 +62,14 @@ pub unsafe extern "system" fn DllGetClassObject(
     if unsafe { *class } != GUID::from_u128(CLSID_U128) {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
+    // This code runs inside Windows' camera service, with nowhere to print.
+    // If it ever fails outright, leave the reason in the log first.
+    static HOOKED: std::sync::Once = std::sync::Once::new();
+    HOOKED.call_once(|| {
+        std::panic::set_hook(Box::new(|failure| {
+            log!("FAILED and must stop: {failure}");
+        }));
+    });
     log!(
         "loaded: Windows asked for the VanishCam camera (camera part {})",
         vanishcam_camera_link::VERSION

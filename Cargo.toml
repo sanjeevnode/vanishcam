@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/sanjeevnode/vanishcam"
@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 vanishcam-camera-link = { path = "crates/camera-link" }
 vanishcam-engine = { path = "crates/engine" }
+vanishcam-mediapipe = { path = "crates/mediapipe" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 libloading = "0.9"

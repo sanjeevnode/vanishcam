@@ -1,51 +1,169 @@
-//! The background program: owns the camera and feeds it frames.
+//! The background program: owns the camera and answers commands.
 //!
-//! For now the frames are a test card. The webcam, the outline, the gestures
-//! and the effect replace it in later milestones; nothing else here changes.
+//! The picture itself is the pipeline's job; see `pipeline.rs`.
 
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use interprocess::local_socket::traits::ListenerExt;
-use vanishcam_camera_link::{clock, FPS, FRAME_BYTES, HEIGHT, WIDTH};
-use vanishcam_engine::testcard;
+use vanishcam_engine::Trigger;
 
+use crate::dashboard::Dashboard;
 use crate::ipc::{self, Request, Response, Status};
 use crate::logfile::log;
-use crate::platform::{Camera, FrameLink};
+use crate::pipeline::{self, Command};
+use crate::platform::{Camera, Desk, DeskWanted};
+use crate::settings::Settings;
+use crate::shortcut::Shortcut;
 
-#[derive(Default)]
-struct Shared {
-    stop: AtomicBool,
+/// How the icon by the clock and the keyboard shortcut stand.
+#[derive(Debug, Clone, Default)]
+pub struct DeskState {
+    pub tray_shown: bool,
+    pub shortcut: Option<String>,
+    pub problem: Option<String>,
+}
+
+/// What the whole background program shares: the camera's state, the way to
+/// the pipeline, and the dashboard if it is on.
+pub struct Core {
+    pub pipeline: pipeline::Handle,
+    started: Instant,
     camera_listed: AtomicBool,
     camera_error: Mutex<Option<String>>,
-    watched: AtomicBool,
-    frames_sent: AtomicU64,
-    frames_shown: AtomicU64,
+    /// The port the dashboard answers on, and why it is not on if it should be.
+    dashboard_port: Mutex<Option<u16>>,
+    dashboard_problem: Mutex<Option<String>>,
+    desk: Mutex<DeskState>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Core {
+    // Only Windows has a desktop thread to report anything.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn set_desk(&self, state: DeskState) {
+        *lock(&self.desk) = state;
+    }
+
+    /// Everything `vanishcam status` and the dashboard show.
+    pub fn status(&self) -> Status {
+        let live = self.pipeline.live();
+        let desk = lock(&self.desk).clone();
+        Status {
+            version: vanishcam_camera_link::VERSION.to_string(),
+            pid: std::process::id(),
+            uptime_seconds: self.started.elapsed().as_secs(),
+            camera_listed: self.camera_listed.load(Ordering::SeqCst),
+            camera_error: lock(&self.camera_error).clone(),
+            picture: live.picture,
+            test_card: live.test_card,
+            watched: live.watched,
+            frames_sent: live.frames_sent,
+            frames_shown: live.frames_shown,
+            visibility: live.visibility,
+            person: live.person,
+            background: live.background,
+            capture: live.capture,
+            capture_seconds: live.capture_seconds,
+            capture_problem: live.capture_problem,
+            fps: live.fps,
+            frame_ms: live.frame_ms,
+            problem: live.problem,
+            gesture: live.gesture,
+            gestures_on: live.gestures_on,
+            gesture_note: live.gesture_note,
+            gesture_progress: live.gesture_progress,
+            hands: live.hands,
+            tracking_rate: live.tracking_rate,
+            overlay: live.overlay,
+            recording: live.recording,
+            recording_note: live.recording_note,
+            dashboard_port: *lock(&self.dashboard_port),
+            dashboard_problem: lock(&self.dashboard_problem).clone(),
+            tray: desk.tray_shown,
+            shortcut: desk.shortcut,
+            desk_problem: desk.problem,
+        }
+    }
+}
+
+/// Starts, stops or moves the dashboard so that it matches the settings.
+fn match_dashboard(running: &mut Option<Dashboard>, core: &Arc<Core>) {
+    let settings = Settings::load().unwrap_or_default();
+    let wanted = settings.dashboard.then_some(settings.dashboard_port);
+    if running.as_ref().map(Dashboard::port) == wanted {
+        return;
+    }
+    // Stop the old one first: its port may be the one that is wanted.
+    *running = None;
+    *lock(&core.dashboard_port) = None;
+    *lock(&core.dashboard_problem) = None;
+    if let Some(port) = wanted {
+        match Dashboard::start(port, Arc::clone(core)) {
+            Ok(dashboard) => {
+                *lock(&core.dashboard_port) = Some(port);
+                *running = Some(dashboard);
+            }
+            Err(problem) => {
+                log!("dashboard not started: {problem}");
+                *lock(&core.dashboard_problem) = Some(problem);
+            }
+        }
+    }
+}
+
+/// What the settings ask of the desktop: the icon and the shortcut.
+fn desk_wanted() -> DeskWanted {
+    let settings = Settings::load().unwrap_or_default();
+    DeskWanted {
+        tray: settings.tray,
+        shortcut: Shortcut::parse(&settings.shortcut).ok(),
+    }
 }
 
 pub fn run() -> anyhow::Result<ExitCode> {
+    // The background program has nowhere to print. If any part of it fails
+    // outright, leave the reason in the log before it stops.
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |failure| {
+        log!("FAILED and must stop: {failure}");
+        print(failure);
+    }));
     let listener = ipc::listen()
         .context("could not start listening for commands (is VanishCam already running?)")?;
     log!(
         "background program {} started",
         vanishcam_camera_link::VERSION
     );
-    let started = Instant::now();
-    let shared = Arc::new(Shared::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let (pipeline, pipeline_thread) =
+        pipeline::spawn(Arc::clone(&stop)).context("could not start the picture pipeline")?;
+    let core = Arc::new(Core {
+        pipeline,
+        started: Instant::now(),
+        camera_listed: AtomicBool::new(false),
+        camera_error: Mutex::new(None),
+        dashboard_port: Mutex::new(None),
+        dashboard_problem: Mutex::new(None),
+        desk: Mutex::new(DeskState::default()),
+    });
 
     // The camera is created on its own thread so commands are answered at once.
     let camera_thread = {
-        let shared = Arc::clone(&shared);
-        std::thread::spawn(move || hold_camera(&shared))
+        let (core, stop) = (Arc::clone(&core), Arc::clone(&stop));
+        std::thread::spawn(move || hold_camera(&core, &stop))
     };
-    let frame_thread = {
-        let shared = Arc::clone(&shared);
-        std::thread::spawn(move || send_frames(&shared))
-    };
+    let mut dashboard = None;
+    match_dashboard(&mut dashboard, &core);
+    let desk = Desk::start(Arc::clone(&core), Arc::clone(&stop), desk_wanted());
 
     for connection in listener.incoming() {
         let connection = match connection {
@@ -55,38 +173,63 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 continue;
             }
         };
+        let done = |answer: Result<String, String>| match answer {
+            Ok(text) => Response::Done(text),
+            Err(text) => Response::Error(text),
+        };
+        let pipeline = &core.pipeline;
         let result = ipc::answer(connection, |request| match request {
-            Request::Status => Response::Status(Status {
-                version: vanishcam_camera_link::VERSION.to_string(),
-                pid: std::process::id(),
-                uptime_seconds: started.elapsed().as_secs(),
-                camera_listed: shared.camera_listed.load(Ordering::SeqCst),
-                camera_error: shared
-                    .camera_error
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone(),
-                picture: String::from("test card"),
-                watched: shared.watched.load(Ordering::SeqCst),
-                frames_sent: shared.frames_sent.load(Ordering::SeqCst),
-                frames_shown: shared.frames_shown.load(Ordering::SeqCst),
-            }),
+            Request::Status => Response::Status(Box::new(core.status())),
             Request::Stop => {
-                shared.stop.store(true, Ordering::SeqCst);
+                stop.store(true, Ordering::SeqCst);
                 Response::Stopping
             }
+            Request::Trigger(name) => match name.as_str() {
+                "disappear" => done(pipeline.ask(Command::Trigger(Trigger::Disappear))),
+                "reappear" => done(pipeline.ask(Command::Trigger(Trigger::Reappear))),
+                "toggle" => done(pipeline.ask(Command::Trigger(Trigger::Toggle))),
+                other => Response::Error(format!("unknown trigger `{other}`")),
+            },
+            Request::CaptureBackground { delay, anyway } => {
+                done(pipeline.ask(Command::Capture { delay, anyway }))
+            }
+            Request::ClearBackground => done(pipeline.ask(Command::ClearBackground)),
+            Request::SettingsChanged => {
+                let answer = pipeline.ask(Command::SettingsChanged);
+                if answer.is_ok() {
+                    match_dashboard(&mut dashboard, &core);
+                    desk.apply(desk_wanted());
+                }
+                done(answer)
+            }
+            Request::UseSource(source) => done(pipeline.ask(Command::UseSource(source))),
+            Request::TestCard { seconds } => done(pipeline.ask(Command::TestCard { seconds })),
+            Request::Record { path, seconds } => {
+                done(pipeline.ask(Command::Record { path, seconds }))
+            }
+            Request::DashboardLink => match (&dashboard, lock(&core.dashboard_problem).clone()) {
+                (Some(dashboard), _) => Response::Done(dashboard.link()),
+                (None, Some(problem)) => {
+                    Response::Error(format!("the dashboard is not on: {problem}"))
+                }
+                (None, None) => Response::Error(String::from(
+                    "the dashboard is off. `vanishcam dashboard on` switches it on.",
+                )),
+            },
         });
         if let Err(error) = result {
             log!("a command could not be answered: {error}");
         }
-        if shared.stop.load(Ordering::SeqCst) {
+        if stop.load(Ordering::SeqCst) {
             break;
         }
     }
 
-    // Stop listening first, so `vanishcam stop` sees the program as gone only
+    // Stop listening last, so `vanishcam stop` sees the program as gone only
     // once the camera really is.
-    let _ = frame_thread.join();
+    drop(dashboard);
+    desk.join();
+    let _ = pipeline_thread.join();
     let _ = camera_thread.join();
     drop(listener);
     log!("background program stopped");
@@ -94,100 +237,24 @@ pub fn run() -> anyhow::Result<ExitCode> {
 }
 
 /// Creates the camera, keeps it for as long as the program runs, and removes it.
-fn hold_camera(shared: &Shared) {
+fn hold_camera(core: &Core, stop: &AtomicBool) {
     match Camera::start() {
         Ok(camera) => {
             log!("camera \"{}\" created", vanishcam_camera_link::CAMERA_NAME);
-            shared.camera_listed.store(true, Ordering::SeqCst);
+            core.camera_listed.store(true, Ordering::SeqCst);
             {
                 // The camera leaves Windows' list when this value goes.
                 let _held = camera;
-                while !shared.stop.load(Ordering::SeqCst) {
+                while !stop.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             }
-            shared.camera_listed.store(false, Ordering::SeqCst);
+            core.camera_listed.store(false, Ordering::SeqCst);
             log!("camera removed");
         }
         Err(error) => {
             log!("camera could not be created: {error:#}");
-            *shared
-                .camera_error
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = Some(format!("{error:#}"));
-        }
-    }
-}
-
-/// Writes frames into the shared memory, but only while an app is watching.
-fn send_frames(shared: &Shared) {
-    let (width, height) = (WIDTH as usize, HEIGHT as usize);
-    let interval = Duration::from_secs(1) / FPS;
-    let mut link = FrameLink::new();
-    let mut frame = vec![0u8; FRAME_BYTES];
-    let mut sent = 0u64;
-    let mut last_open_attempt: Option<Instant> = None;
-    let mut last_open_error: Option<String> = None;
-    let mut next_frame = Instant::now();
-    let mut was_watched = false;
-
-    while !shared.stop.load(Ordering::SeqCst) {
-        // The camera part creates the memory the first time an app opens the
-        // camera, so keep looking for it. Looking is cheap, and a short wait
-        // here is a short wait before the app sees our picture.
-        if !link.is_open()
-            && last_open_attempt.is_none_or(|at| at.elapsed() > Duration::from_millis(50))
-        {
-            last_open_attempt = Some(Instant::now());
-            match link.open() {
-                Ok(()) => log!("shared memory opened"),
-                Err(reason) => {
-                    // "Not found" is normal until an app opens the camera.
-                    // Anything else is worth a line, once.
-                    if !reason.is_empty() && last_open_error.as_deref() != Some(reason.as_str()) {
-                        log!("shared memory could not be opened: {reason}");
-                        last_open_error = Some(reason);
-                    }
-                }
-            }
-        }
-
-        let now = clock::now();
-        let watched = link.is_watched(now);
-        if watched != was_watched {
-            log!(
-                "{}",
-                if watched {
-                    "an app started using the camera"
-                } else {
-                    "no app is using the camera any more"
-                }
-            );
-            was_watched = watched;
-            next_frame = Instant::now();
-        }
-        shared.watched.store(watched, Ordering::SeqCst);
-        shared
-            .frames_shown
-            .store(link.frames_shown(), Ordering::SeqCst);
-
-        if !watched {
-            std::thread::sleep(Duration::from_millis(40));
-            continue;
-        }
-
-        testcard::render_nv12(&mut frame, width, height, sent);
-        link.write(&frame, now);
-        sent += 1;
-        shared.frames_sent.store(sent, Ordering::SeqCst);
-
-        next_frame += interval;
-        let wait = next_frame.saturating_duration_since(Instant::now());
-        if wait.is_zero() {
-            // Fell behind: don't try to catch up.
-            next_frame = Instant::now();
-        } else {
-            std::thread::sleep(wait);
+            *lock(&core.camera_error) = Some(format!("{error:#}"));
         }
     }
 }

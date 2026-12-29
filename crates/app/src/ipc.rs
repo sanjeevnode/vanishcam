@@ -15,16 +15,46 @@ use serde::{Deserialize, Serialize};
 pub enum Request {
     Status,
     Stop,
+    /// "disappear", "reappear" or "toggle".
+    Trigger(String),
+    /// Capture the background after this many seconds. `anyway` takes the
+    /// photo even if something shaped like a person is in it.
+    CaptureBackground {
+        delay: f32,
+        #[serde(default)]
+        anyway: bool,
+    },
+    /// Throw the saved background away.
+    ClearBackground,
+    /// The settings file changed; read it again.
+    SettingsChanged,
+    /// Read pictures from this file instead of the webcam, or "webcam" to go
+    /// back. For tests.
+    UseSource(String),
+    /// Show the test card for this many seconds; 0 ends it.
+    TestCard {
+        seconds: u32,
+    },
+    /// Write what the tracker sees to this file for this many seconds.
+    Record {
+        path: String,
+        seconds: f32,
+    },
+    /// The dashboard's link, if the dashboard is on.
+    DashboardLink,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Response {
-    Status(Status),
+    Status(Box<Status>),
     Stopping,
+    /// The request was carried out; the text says what happened.
+    Done(String),
     Error(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Status {
     pub version: String,
     pub pid: u32,
@@ -33,12 +63,59 @@ pub struct Status {
     pub camera_listed: bool,
     /// Why the camera could not be created, if it could not.
     pub camera_error: Option<String>,
-    /// What the camera is showing.
+    /// Where the picture comes from: a webcam, a picture file or the test card.
     pub picture: String,
+    /// True when the camera shows the test card instead of a webcam.
+    pub test_card: bool,
     /// True while an app is pulling frames from the camera.
     pub watched: bool,
     pub frames_sent: u64,
     pub frames_shown: u64,
+    /// "visible", "disappearing", "invisible" or "reappearing".
+    pub visibility: String,
+    /// How much of the picture the person covers, 0 to 1.
+    pub person: f32,
+    /// "none", "good", "drifting" or "needs recapture".
+    pub background: String,
+    /// "idle", "counting down", "waiting for an empty room", "collecting",
+    /// "done" or "failed".
+    pub capture: String,
+    /// Seconds left of a countdown.
+    pub capture_seconds: f32,
+    /// Why the last capture failed.
+    pub capture_problem: Option<String>,
+    /// Frames per second being sent, while an app is watching.
+    pub fps: f32,
+    /// Milliseconds spent on one frame.
+    pub frame_ms: f32,
+    /// What is stopping the picture, if anything: no webcam, missing files.
+    pub problem: Option<String>,
+    /// The active gesture's command name.
+    pub gesture: String,
+    pub gestures_on: bool,
+    /// Why the gesture has not counted, or what is wanted next.
+    pub gesture_note: String,
+    /// How far along the gesture is, 0 to 1.
+    pub gesture_progress: f32,
+    /// Hands in the picture right now.
+    pub hands: u32,
+    /// Frames of tracking a second.
+    pub tracking_rate: f32,
+    pub overlay: bool,
+    /// "idle", "running", "done" or "failed".
+    pub recording: String,
+    /// Seconds left while running; the file when done; the reason when failed.
+    pub recording_note: String,
+    /// The port the dashboard answers on, when it is on.
+    pub dashboard_port: Option<u16>,
+    /// Why the dashboard is not on although it was asked for.
+    pub dashboard_problem: Option<String>,
+    /// True while the icon by the clock is showing.
+    pub tray: bool,
+    /// The keyboard shortcut in force, if there is one.
+    pub shortcut: Option<String>,
+    /// Why the icon or the shortcut is not as asked.
+    pub desk_problem: Option<String>,
 }
 
 /// One socket per user, so two people signed in at one PC don't collide.
@@ -87,6 +164,14 @@ pub fn send(request: &Request) -> io::Result<Option<Response>> {
         Err(error) if is_hang_up(&error) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The background program's status, if it is running.
+pub fn status() -> io::Result<Option<Status>> {
+    Ok(match send(&Request::Status)? {
+        Some(Response::Status(status)) => Some(*status),
+        _ => None,
+    })
 }
 
 fn is_hang_up(error: &io::Error) -> bool {

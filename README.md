@@ -4,20 +4,33 @@ Disappear from your camera with a gesture.
 
 VanishCam is a small Windows 11 program that sits between your webcam and your meeting app. Touch two fingers to your forehead and you dissolve into particles and are gone; the room stays. Do it again and you come back. Apps see it as a normal camera called "VanishCam". It runs in the background, is controlled from the terminal, and nothing leaves your PC.
 
-**Status: early.** The camera itself is being proven first. Today the "VanishCam" camera shows a moving test card. The webcam, the outline, the gestures and the effect come next.
+**Status: early.** Everything below is built, and tested end to end on Linux and on a Windows build machine, where a photo of a person stands in for the webcam and vanishes from the real camera. It has not yet been tried with a real webcam and a real person: the gestures are tested against a simulated hand and one real photo, and have yet to be tuned on real people in real rooms.
 
 ## What works now
 
 | | |
 |---|---|
-| `vanishcam camera install` | Registers the VanishCam camera in Windows. Asks for administrator permission, once |
-| `vanishcam start` | Starts the background program. The camera appears in camera lists as "VanishCam (Windows Virtual Camera)" and shows a test card |
-| `vanishcam status` | What it is doing, and whether an app is using the camera |
+| `vanishcam start` | Starts the background program. The camera appears in camera lists as "VanishCam (Windows Virtual Camera)" and shows your webcam. The first time, and after an update, it adds the camera to Windows, which asks for administrator permission once |
+| `vanishcam background capture` | Takes the photo of your empty room that takes your place when you vanish. Counts down so you can step out, and waits if you are still in the picture |
+| The gesture | With an app showing the camera: two fingers to your forehead, held for a moment. You dissolve; the same gesture brings you back |
+| `vanishcam disappear`, `reappear`, `toggle` | The same from the terminal, gestures or not |
+| `vanishcam gestures`, `gesture use <name>`, `gesture on`, `off` | Five gestures to choose from: `forehead`, `wipe`, `poof`, `circle`, `snap`. One is in use at a time |
+| `vanishcam overlay on`, `off` | Draws what VanishCam sees onto the picture: the hand, the place on the face the gesture uses, and in words what it is waiting for. For learning and tuning a gesture |
+| `vanishcam record <file>` | Writes the tracked points of your hands and face to a file, as numbers with no picture, to work out why a gesture misbehaves |
+| `vanishcam status` | What it is doing: the webcam, whether an app is using the camera, whether you are showing, how well the photo still fits the room, and the speed |
+| `vanishcam webcams`, `webcam <number or name>` | Lists the webcams and chooses one |
+| `vanishcam get`, `set <name> <value>` | Settings: how long a pose is held, how long the dissolve takes, how many specks, which way they drift, how far the mask reaches past your outline |
+| `vanishcam dashboard on`, `off`, `open` | An overview page in your browser: the live preview, the status, and the gesture picker. Off by default. Only this PC can open it, with the link the command gives; it can change nothing but the gesture |
+| `vanishcam tray on`, `off` | An icon by the clock with a small menu. Off by default |
+| `vanishcam set shortcut ctrl+alt+v` | A keyboard shortcut that hides you and brings you back from any app. None by default |
+| `vanishcam autostart on`, `off` | Start when you sign in to Windows. Off by default |
 | `vanishcam selftest` | Opens the camera the way an app would, in both formats it offers, and checks the picture |
 | `vanishcam doctor` | Checks that everything it needs is in place |
 | `vanishcam logs` | The end of the logs |
 | `vanishcam stop` | Stops it. The camera goes from camera lists |
-| `vanishcam camera uninstall` | Removes the camera from Windows |
+| `vanishcam camera install`, `uninstall` | Adds, updates or removes the camera by hand. `start` adds it by itself when needed |
+
+The webcam is only switched on while something needs it: an app using the camera, the dashboard's preview, or the photo of the room being taken. If there is no picture to show, the camera shows a card that says why. While you are hidden, it never shows anything that could show you: if the webcam drops out, it shows the empty room.
 
 ## Download
 
@@ -39,7 +52,8 @@ Builds of branches and pull requests are not released. They are marked as develo
 crates/
   camera-link/     what the two sides agree on: names, sizes, the shared-memory layout
   camera-source/   the camera part: vanishcam_camera.dll, loaded by Windows' camera service
-  engine/          frames in, frames out; for now a test card
+  engine/          frames in, frames out: the outline, the saved background, the dissolve,
+                   and the gestures: rules on the tracked points of a hand and a face
   mediapipe/       Rust bindings to MediaPipe's C library: outline, hands, face
   app/             vanishcam.exe: the commands and the background program
 xtask/             chores: fetch MediaPipe and the models, assemble a release folder
@@ -58,7 +72,7 @@ cargo xtask dist         # Windows only: builds the release folder in dist/vanis
 cargo xtask version      # the version the next release gets
 ```
 
-The engine and the bindings build and test on Linux. On every push, GitHub's Windows machine also installs the camera, starts it, and reads frames from it the way an app would.
+The engine and the bindings build and test on Linux, where a photo stands in for the webcam. On every push, GitHub's Windows machine also installs the camera, starts it, and watches it the way an app would while a photo of a person vanishes and comes back.
 
 The camera only exists on Windows, but its code is type-checked from Linux:
 
@@ -68,13 +82,13 @@ cargo clippy --target x86_64-pc-windows-msvc -p vanishcam -p vanishcam-camera-so
 
 ## Nothing leaves your PC
 
-VanishCam makes no network connections.
+VanishCam makes no network connections. The dashboard, when you switch it on, answers on this PC's own address only (`127.0.0.1`), which never leaves the machine; its page loads nothing from anywhere else.
 
 It uses MediaPipe for vision, pinned to version **0.10.33** on purpose. From 0.10.35 on, MediaPipe's library reports usage to Google and has no switch to turn that off. 0.10.33 is the last release without it: its Windows library does not link a networking library at all, and a traced test run on Linux made no network calls. `cargo xtask fetch` refuses any MediaPipe library that contains the logging address or a Windows networking library.
 
 ## Thanks
 
-- [MediaPipe](https://github.com/google-ai-edge/mediapipe) (Apache 2.0) for the vision models and library.
+- [MediaPipe](https://github.com/google-ai-edge/mediapipe) (Apache 2.0) for the vision models and library. [THIRD-PARTY.md](THIRD-PARTY.md) lists everything a release carries.
 - Simon Mourier's [VCamSample](https://github.com/smourier/VCamSample) (MIT), the public sample for the Windows 11 virtual camera API, which the camera part follows in structure.
 
 ## Licence

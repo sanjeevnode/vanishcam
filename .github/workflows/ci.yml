@@ -117,16 +117,118 @@ jobs:
             try { New-Item -Path $key -Force -ErrorAction Stop | Out-Null; Set-ItemProperty -Path $key -Name Value -Value Allow -ErrorAction Stop; Write-Host "allowed  $key" }
             catch { Write-Host "could not set $key : $($_.Exception.Message)" }
           }
-      - name: "Camera: install"
-        run: dist\vanishcam\vanishcam.exe camera install
+      # Nothing is installed yet. Doctor must say so without calling it a
+      # problem, and start must set the camera up by itself.
+      - name: "Camera: doctor, before anything is set up"
+        run: dist\vanishcam\vanishcam.exe doctor
+      - name: "Camera: start, which adds the camera to Windows the first time"
+        run: dist\vanishcam\vanishcam.exe start
       - name: "Camera: doctor"
         run: dist\vanishcam\vanishcam.exe doctor
-      - name: "Camera: start"
-        run: dist\vanishcam\vanishcam.exe start
       - name: "Camera: self-test"
         run: dist\vanishcam\vanishcam.exe selftest
       - name: "Camera: status"
         run: dist\vanishcam\vanishcam.exe status
+
+      # Build machines have no webcam, so the code that reads one is pointed
+      # at the VanishCam camera itself while it shows the test card: a known
+      # picture, which shows whether colours and the way up come out right.
+      - name: "Webcam reader: read a known picture"
+        run: dist\vanishcam\vanishcam.exe __webcamtest
+      # The whole thing, as a call would see it: a photo of a person stands in
+      # for the webcam, and the camera is watched the way an app watches it.
+      - name: "Vanish: capture a background, disappear and come back, seen through the camera"
+        run: dist\vanishcam\vanishcam.exe __e2e vendor\test\woman_hands.jpg
+      - name: "Vanish: status afterwards"
+        run: dist\vanishcam\vanishcam.exe status
+      - name: "Commands: settings and webcams"
+        shell: pwsh
+        run: |
+          dist\vanishcam\vanishcam.exe get
+          dist\vanishcam\vanishcam.exe set duration 1.5
+          dist\vanishcam\vanishcam.exe get duration
+          dist\vanishcam\vanishcam.exe set duration 1.2
+          # There is no webcam here; the command must say so, not crash.
+          dist\vanishcam\vanishcam.exe webcams
+          if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1) { exit 1 }
+          exit 0
+
+      - name: "Dashboard: on, its page and status asked for, the preview read, off"
+        shell: pwsh
+        run: |
+          $out = dist\vanishcam\vanishcam.exe dashboard on | Out-String
+          Write-Host $out
+          $link = [regex]::Match($out, 'http://127\.0\.0\.1:\d+/\?t=[0-9a-f]+').Value
+          if (-not $link) { Write-Host "DASHBOARD: no link was printed"; exit 1 }
+          $token = $link.Split('=')[-1]
+          $page = Invoke-WebRequest -Uri "http://127.0.0.1:48226/" -UseBasicParsing
+          if ($page.StatusCode -ne 200 -or $page.Content -notmatch '<title>VanishCam</title>') { Write-Host "DASHBOARD: the page did not come"; exit 1 }
+          try {
+            Invoke-WebRequest -Uri "http://127.0.0.1:48226/api/status" -UseBasicParsing | Out-Null
+            Write-Host "DASHBOARD: the status was given without the token"; exit 1
+          } catch { Write-Host "without the token: refused, as it should be" }
+          $status = Invoke-RestMethod -Uri "http://127.0.0.1:48226/api/status?t=$token"
+          Write-Host "you: $($status.status.visibility); gesture: $($status.status.gesture); gestures listed: $($status.gestures.Count)"
+          if ($status.gestures.Count -ne 5) { exit 1 }
+          # The preview, with the photo standing in for the webcam.
+          dist\vanishcam\vanishcam.exe __source "$PWD\vendor\test\woman_hands.jpg"
+          curl.exe -s --max-time 4 "http://127.0.0.1:48226/preview.mjpg?t=$token" -o preview.bin
+          $bytes = (Get-Item preview.bin).Length
+          Write-Host "preview: $bytes bytes in 4 seconds"
+          if ($bytes -lt 30000) { Write-Host "DASHBOARD: the preview did not come"; exit 1 }
+          dist\vanishcam\vanishcam.exe status
+          dist\vanishcam\vanishcam.exe __source webcam
+          dist\vanishcam\vanishcam.exe dashboard off
+          try { Invoke-WebRequest -Uri "http://127.0.0.1:48226/" -UseBasicParsing -TimeoutSec 3 | Out-Null; Write-Host "DASHBOARD: still answering after off"; exit 1 } catch { Write-Host "after off: nothing answers" }
+      - name: "Sign-in start: on, checked in the registry, run as Windows would, off"
+        shell: pwsh
+        run: |
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          dist\vanishcam\vanishcam.exe autostart on
+          $entry = (Get-ItemProperty $run).VanishCam
+          Write-Host "Windows will run: $entry"
+          if ($entry -notmatch 'vanishcam\.exe" start --hidden$') { exit 1 }
+          dist\vanishcam\vanishcam.exe doctor
+          # What Windows runs at sign-in, run now from a stopped VanishCam.
+          dist\vanishcam\vanishcam.exe stop
+          dist\vanishcam\vanishcam.exe start --hidden
+          $running = $false
+          foreach ($try in 1..30) {
+            dist\vanishcam\vanishcam.exe status | Out-Null
+            if ($LASTEXITCODE -eq 0) { $running = $true; break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $running) { Write-Host "SIGN-IN: VanishCam did not start"; dist\vanishcam\vanishcam.exe logs; exit 1 }
+          dist\vanishcam\vanishcam.exe status
+          dist\vanishcam\vanishcam.exe autostart off
+          $left = (Get-ItemProperty $run -ErrorAction SilentlyContinue).VanishCam
+          if ($left) { Write-Host "SIGN-IN: the entry is still there"; exit 1 }
+      # These two need a desktop to live on. A build machine has one, but it
+      # is not promised, so this is reported and not required.
+      - name: "Tray icon and keyboard shortcut"
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          dist\vanishcam\vanishcam.exe tray on
+          dist\vanishcam\vanishcam.exe set shortcut ctrl+alt+f9
+          Start-Sleep -Seconds 2
+          $status = dist\vanishcam\vanishcam.exe status | Out-String
+          Write-Host $status
+          if ($status -match 'Tray icon\s+showing') { Write-Host "TRAY: showing" } else { Write-Host "TRAY: not showing" }
+          if ($status -notmatch 'Shortcut\s+ctrl\+alt\+f9') { Write-Host "SHORTCUT: not set"; exit 1 }
+          # Press the keys as a person would. With no saved background there
+          # is nothing to vanish into, so the log shows the request arriving
+          # and being turned down for that reason.
+          dist\vanishcam\vanishcam.exe __presskeys ctrl+alt+f9
+          Start-Sleep -Seconds 2
+          $log = dist\vanishcam\vanishcam.exe logs | Out-String
+          $heard = ($log -split "`n") | Select-String "shortcut:"
+          Write-Host $heard
+          if (-not $heard) { Write-Host "SHORTCUT: the key press did not arrive"; exit 1 }
+          Write-Host "SHORTCUT: heard"
+          dist\vanishcam\vanishcam.exe set shortcut off
+          dist\vanishcam\vanishcam.exe tray off
+          dist\vanishcam\vanishcam.exe status
 
       # Zoom, OBS and other older apps read cameras through DirectShow rather
       # than Media Foundation. ffmpeg reads the same way, so it stands in for
@@ -142,8 +244,10 @@ jobs:
           ($listed -split "`n") | Select-String "video|VanishCam"
           $name = [regex]::Match($listed, '"(VanishCam[^"]*)"').Groups[1].Value
           if (-not $name) { Write-Host "DIRECTSHOW: VanishCam is NOT listed"; exit 1 }
-          Write-Host "--- reading 30 frames from `"$name`""
+          Write-Host "--- reading 30 frames of the test card from `"$name`""
+          dist\vanishcam\vanishcam.exe __testcard 120
           ffmpeg -hide_banner -loglevel error -f dshow -i "video=$name" -frames:v 30 -y dshow_%02d.png
+          dist\vanishcam\vanishcam.exe __testcard 0
           $last = Get-ChildItem dshow_*.png | Sort-Object Name | Select-Object -Last 1
           if (-not $last) { Write-Host "DIRECTSHOW: listed, but no frames came out"; exit 1 }
           Add-Type -AssemblyName System.Drawing
@@ -156,10 +260,29 @@ jobs:
           }
           Write-Host "DIRECTSHOW: listed and delivering frames"
 
-      # A second round proves the camera can go and come back.
-      - name: "Camera: stop, start again, self-test again"
+      # Windows lets one app at a time read a camera. While ffmpeg holds it,
+      # the self-test must say so plainly instead of reporting a failure.
+      - name: "Camera: a second app while the first is reading"
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $listed = ffmpeg -hide_banner -f dshow -list_devices true -i dummy 2>&1 | Out-String
+          $name = [regex]::Match($listed, '"(VanishCam[^"]*)"').Groups[1].Value
+          if (-not $name) { Write-Host "ffmpeg does not list VanishCam; skipping"; exit 0 }
+          $holder = Start-Process ffmpeg -ArgumentList "-hide_banner -loglevel error -f dshow -i `"video=$name`" -t 12 -f null -" -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 4
+          dist\vanishcam\vanishcam.exe selftest
+          $code = $LASTEXITCODE
+          Write-Host "self-test exit code while another app reads: $code (4 means it said the camera is in use; 0 means both could read)"
+          $holder | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
+          if ($code -ne 4 -and $code -ne 0) { exit 1 }
+
+      # A second round proves the camera can go and come back, and that
+      # setting it up by hand when it is already there changes nothing.
+      - name: "Camera: stop, install by hand, start again, self-test again"
         run: |
           dist\vanishcam\vanishcam.exe stop
+          dist\vanishcam\vanishcam.exe camera install
           dist\vanishcam\vanishcam.exe start
           dist\vanishcam\vanishcam.exe selftest
       - name: "Camera: stop"
@@ -204,7 +327,7 @@ jobs:
           cat > notes.md <<EOF
           VanishCam $VERSION for Windows 11.
 
-          **What this build does.** It adds a camera to Windows called "VanishCam" and shows a moving test card on it. The webcam, the gestures and the vanishing effect are still to come.
+          **What it does.** It adds a camera to Windows called "VanishCam" that shows your webcam. Touch two fingers to your forehead and you dissolve into specks and are gone; the room stays. Do it again and you come back. Five gestures to choose from, or use the terminal.
 
           **To use it**
 
@@ -212,13 +335,23 @@ jobs:
           2. Open a terminal in the \`vanishcam\` folder and run:
 
              \`\`\`
-             .\\vanishcam doctor
-             .\\vanishcam camera install
              .\\vanishcam start
-             .\\vanishcam selftest
              \`\`\`
 
-          3. In your app, choose the camera "VanishCam (Windows Virtual Camera)".
+             The first start adds the camera to Windows and asks for administrator permission once.
+
+          3. In your app, choose the camera "VanishCam (Windows Virtual Camera)". You should see yourself.
+          4. Take the photo of your empty room, stepping out of the picture while it counts down:
+
+             \`\`\`
+             .\\vanishcam background capture
+             \`\`\`
+
+          5. Make the gesture, or run \`.\\vanishcam disappear\` and \`.\\vanishcam reappear\`. To learn a gesture, \`.\\vanishcam overlay on\` shows what VanishCam sees and what it is waiting for.
+
+          **Still early.** The gestures and the vanishing are tested with a simulated hand and a photo of a person. How they do with real hands in a real room is what this build is for finding out. If something is off, \`.\\vanishcam status\`, \`.\\vanishcam doctor\` and \`.\\vanishcam logs\` say what it saw.
+
+          Nothing leaves your PC: VanishCam makes no network connections.
 
           \`README.txt\` in the zip has the details. The build is not signed yet, so Windows may warn about an unknown publisher the first time.
 
