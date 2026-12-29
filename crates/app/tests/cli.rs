@@ -123,7 +123,10 @@ fn start_status_stop() {
             && shown.contains("You           visible"),
         "{shown}"
     );
-    assert!(shown.contains("Background    none yet"), "{shown}");
+    assert!(
+        shown.contains("Room          nothing of the room is known yet"),
+        "{shown}"
+    );
     assert!(!shown.contains("Problem"), "{shown}");
 
     assert!(sandbox.ok(&["start"]).contains("already running"));
@@ -205,17 +208,99 @@ fn help_lists_the_commands() {
     assert!(version.starts_with("vanishcam "), "{version}");
 }
 
+/// Keeps the picture running, a few seconds at a time, until what
+/// `background status` says satisfies `wanted`. A recording stands in for an
+/// app using the camera. How long learning takes depends on how fast this
+/// machine gets through frames, so this waits for the result and not for a
+/// length of time.
+fn run_picture_until(sandbox: &Sandbox, wanted: impl Fn(&str) -> bool) -> String {
+    let track = sandbox
+        .folder
+        .join("track.jsonl")
+        .to_string_lossy()
+        .into_owned();
+    let mut status = String::new();
+    for _ in 0..30 {
+        sandbox.ok(&["record", &track, "--seconds", "2"]);
+        status = sandbox.ok(&["background", "status"]);
+        if wanted(&status) {
+            return status;
+        }
+    }
+    panic!("the picture ran for a minute and the room is still: {status}");
+}
+
 #[test]
-fn capture_vanish_and_come_back() {
+fn vanishing_needs_no_photo_of_the_room() {
+    let sandbox = Sandbox::new("nophoto");
+    let (person, empty_room) = pictures(&sandbox.folder);
+    let start = sandbox.ok(&["start"]);
+    assert!(start.contains("No photo is needed"), "{start}");
+
+    // Before the picture has run, nothing of the room is known.
+    assert!(sandbox
+        .ok(&["background", "status"])
+        .contains("nothing of the room is known yet"));
+    assert!(sandbox
+        .fails(&["disappear"])
+        .contains("has not seen enough of your room yet"));
+
+    // The person sits in front of the camera for a few seconds.
+    sandbox.ok(&["__source", &person]);
+    let status = run_picture_until(&sandbox, |status| status.contains("% of the room is known"));
+    assert!(
+        status.contains("guessed") && status.contains("kept in memory only"),
+        "{status}"
+    );
+    assert!(
+        !sandbox.folder.join("VanishCam/background.bin").exists(),
+        "nothing was photographed, so nothing is written"
+    );
+
+    // And vanishes, with nothing photographed.
+    assert!(sandbox.ok(&["disappear"]).contains("now invisible"));
+    assert!(sandbox.ok(&["reappear"]).contains("now visible"));
+
+    // They step out for a moment: the whole room is then known.
+    sandbox.ok(&["__source", &empty_room]);
+    run_picture_until(&sandbox, |status| {
+        status.contains("Room: good, all of the room is known")
+    });
+
+    // Forgetting the room starts the learning over.
+    assert!(sandbox
+        .ok(&["background", "clear"])
+        .contains("learns it again"));
+    assert!(sandbox
+        .fails(&["disappear"])
+        .contains("has not seen enough of your room yet"));
+
+    // With learning switched off, only a photo will do, and the message says so.
+    sandbox.ok(&["set", "learn_room", "off"]);
+    let track = sandbox
+        .folder
+        .join("track.jsonl")
+        .to_string_lossy()
+        .into_owned();
+    sandbox.ok(&["record", &track, "--seconds", "3"]);
+    assert!(sandbox.ok(&["background", "status"]).contains("none yet"));
+    let refused = sandbox.fails(&["disappear"]);
+    assert!(
+        refused.contains("there is no photo of the room") && refused.contains("learn_room on"),
+        "{refused}"
+    );
+    sandbox.ok(&["set", "learn_room", "on"]);
+    run_picture_until(&sandbox, |status| {
+        status.contains("all of the room is known")
+    });
+    assert!(sandbox.ok(&["disappear"]).contains("now invisible"));
+}
+
+#[test]
+fn a_photo_of_the_room_can_still_be_taken() {
     let sandbox = Sandbox::new("vanish");
     let (person, empty_room) = pictures(&sandbox.folder);
     sandbox.ok(&["start"]);
-
-    // Vanishing needs a photo of the empty room first.
-    assert!(sandbox
-        .fails(&["disappear"])
-        .contains("no saved background"));
-    assert!(sandbox.ok(&["background", "status"]).contains("none yet"));
 
     sandbox.ok(&["__source", &empty_room]);
     let captured = sandbox.ok(&["background", "capture", "--delay", "0"]);
@@ -224,12 +309,15 @@ fn capture_vanish_and_come_back() {
             && captured.contains("The background is saved"),
         "{captured}"
     );
-    assert!(sandbox
-        .ok(&["background", "status"])
-        .contains("Background: good"));
+    let status = sandbox.ok(&["background", "status"]);
+    assert!(
+        status.contains("Room: good, all of the room is known")
+            && status.contains("The photo you took is kept in"),
+        "{status}"
+    );
     assert!(
         sandbox.folder.join("VanishCam/background.bin").exists(),
-        "the background should be saved to disk"
+        "the photo should be saved to disk"
     );
 
     sandbox.ok(&["__source", &person]);
@@ -240,28 +328,29 @@ fn capture_vanish_and_come_back() {
     assert!(sandbox.ok(&["reappear"]).contains("already visible"));
     assert!(sandbox.ok(&["toggle"]).contains("now invisible"));
 
-    // The saved background survives a restart, and the person comes back
-    // visible: nobody should start a call unseen by accident.
+    // The photo survives a restart, and the person comes back visible:
+    // nobody should start a call unseen by accident.
     sandbox.ok(&["stop"]);
     sandbox.ok(&["start"]);
     let shown = sandbox.ok(&["status"]);
     assert!(
-        shown.contains("You           visible") && shown.contains("Background    good"),
+        shown.contains("You           visible") && shown.contains("Room          good"),
         "{shown}"
     );
     assert!(sandbox.ok(&["disappear"]).contains("now invisible"));
 
-    // Throwing the background away brings the person back at once.
+    // Forgetting the room brings the person back at once.
     sandbox.ok(&["background", "clear"]);
     let shown = sandbox.ok(&["status"]);
     assert!(
-        shown.contains("You           visible") && shown.contains("Background    none yet"),
+        shown.contains("You           visible")
+            && shown.contains("Room          nothing of the room is known yet"),
         "{shown}"
     );
     assert!(!sandbox.folder.join("VanishCam/background.bin").exists());
     assert!(sandbox
         .fails(&["disappear"])
-        .contains("no saved background"));
+        .contains("has not seen enough of your room yet"));
 }
 
 #[test]
@@ -652,6 +741,7 @@ fn settings_are_kept_and_checked() {
         "gesture",
         "gestures_on",
         "hold",
+        "learn_room",
         "overlay",
         "dashboard",
         "dashboard_port",

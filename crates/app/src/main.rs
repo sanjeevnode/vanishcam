@@ -50,7 +50,8 @@ enum Command {
     Reappear,
     /// Vanish if you are showing, come back if you are not
     Toggle,
-    /// The photo of your empty room that takes your place when you vanish
+    /// What VanishCam knows of your room, which takes your place when you
+    /// vanish. It learns the room by itself; a photo of it empty is optional
     Background {
         #[command(subcommand)]
         action: BackgroundAction,
@@ -139,7 +140,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum BackgroundAction {
-    /// Take the photo. Step out of the picture before the countdown ends
+    /// Take a photo of the empty room, which makes the whole room known at
+    /// once. Optional. Step out of the picture before the countdown ends
     Capture {
         /// Seconds to wait before taking it
         #[arg(long, default_value_t = 5.0)]
@@ -149,9 +151,9 @@ enum BackgroundAction {
         #[arg(long)]
         anyway: bool,
     },
-    /// Show whether there is a photo and how well it still fits the room
+    /// Show how much of the room is known and how well that still fits
     Status,
-    /// Throw the photo away
+    /// Forget the room and throw the photo away
     Clear,
 }
 
@@ -348,7 +350,12 @@ fn start(hidden: bool) -> anyhow::Result<ExitCode> {
     if let Some(problem) = &status.problem {
         println!("Problem: {problem}");
     }
-    if status.background == "none" {
+    if status.learn_room {
+        println!("Vanish with the gesture or `vanishcam disappear`, come back with `vanishcam reappear`.");
+        println!(
+            "VanishCam learns your room by itself while the picture runs. No photo is needed."
+        );
+    } else if status.background == "none" {
         println!("To vanish, VanishCam needs a photo of your empty room: `vanishcam background capture`.");
     } else {
         println!("Vanish with `vanishcam disappear`, come back with `vanishcam reappear`.");
@@ -374,10 +381,14 @@ fn stop() -> anyhow::Result<ExitCode> {
 }
 
 fn describe_background(status: &Status) -> String {
+    let seen = (status.room_seen * 100.0).floor();
     match status.background.as_str() {
+        "none" if status.learn_room => String::from("nothing of the room is known yet. VanishCam learns it while the picture runs: it takes a second or two"),
         "none" => String::from("none yet. Take one with `vanishcam background capture`"),
-        "good" => String::from("good"),
-        "drifting" => String::from("drifting: the room has changed a little since the photo"),
+        // Part of the room has never been seen without you in front of it.
+        _ if status.room_seen < 0.995 => format!("{seen:.0}% of the room is known; the rest is guessed until you lean or step out of the picture for a moment"),
+        "good" => String::from("good, all of the room is known"),
+        "drifting" => String::from("drifting: the room has changed a little"),
         "needs recapture" => String::from("needs recapture: the room no longer looks like the photo. Run `vanishcam background capture`"),
         other => other.to_string(),
     }
@@ -417,7 +428,7 @@ fn print_status(status: &Status) {
     } else {
         println!("  You           {}", status.visibility);
     }
-    println!("  Background    {}", describe_background(status));
+    println!("  Room          {}", describe_background(status));
     if status.capture != "idle" && status.capture != "done" {
         match &status.capture_problem {
             Some(problem) => println!("  Capture       failed: {problem}"),
@@ -506,9 +517,14 @@ fn status() -> anyhow::Result<ExitCode> {
 fn background_status() -> anyhow::Result<ExitCode> {
     match ipc::status()? {
         Some(status) => {
-            println!("Background: {}", describe_background(&status));
-            if status.background != "none" {
-                println!("It is kept in {}", paths::background_file().display());
+            println!("Room: {}", describe_background(&status));
+            if paths::background_file().exists() {
+                println!(
+                    "The photo you took is kept in {}",
+                    paths::background_file().display()
+                );
+            } else if status.learn_room {
+                println!("What it has learned is kept in memory only, and is learned again after a restart.");
             }
             Ok(ExitCode::SUCCESS)
         }

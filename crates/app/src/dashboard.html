@@ -207,11 +207,23 @@
   }
 
   const backgrounds = {
-    "none": ["None yet. Take one with vanishcam background capture", "warn"],
-    "good": ["Good", "good"],
+    "good": ["Good, all of the room is known", "good"],
     "drifting": ["Drifting: the room has changed a little", "warn"],
     "needs recapture": ["Needs recapture: the room no longer looks like the photo", "bad"],
   };
+
+  // What is known of the room that takes your place when you vanish.
+  function room(s) {
+    if (s.background === "none") {
+      return s.learn_room
+        ? ["Nothing known yet. It is learned while the picture runs", "warn"]
+        : ["None yet. Take one with vanishcam background capture", "warn"];
+    }
+    if (s.room_seen < 0.995) {
+      return [Math.floor(s.room_seen * 100) + "% of the room is known. The rest is guessed until you lean or step out for a moment", "warn"];
+    }
+    return backgrounds[s.background] || [s.background, ""];
+  }
 
   function show(data) {
     const s = data.status;
@@ -227,8 +239,8 @@
     row(list, "Picture", s.picture);
     row(list, "Used by an app", s.watched ? "Yes" : "No");
     row(list, "You", s.person > 0 ? s.visibility + ", filling " + Math.round(s.person * 100) + "% of the picture" : s.visibility);
-    const [words, tone] = backgrounds[s.background] || [s.background, ""];
-    row(list, "Background", words, tone);
+    const [words, tone] = room(s);
+    row(list, "Room", words, tone);
     if (s.capture !== "idle" && s.capture !== "done") row(list, "Capture", s.capture_problem ? "Failed: " + s.capture_problem : s.capture, s.capture_problem ? "bad" : "");
     row(list, "Gesture", s.gestures_on ? s.gesture + (s.tracking_rate > 0 ? ", " + s.hands + " hand(s) seen" : "") : s.gesture + ", switched off", s.gestures_on ? "" : "warn");
     if (s.fps > 0) row(list, "Speed", s.fps.toFixed(1) + " frames a second, " + Math.round(s.frame_ms) + " ms a frame");

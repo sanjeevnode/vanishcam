@@ -341,13 +341,8 @@ jobs:
              The first start adds the camera to Windows and asks for administrator permission once.
 
           3. In your app, choose the camera "VanishCam (Windows Virtual Camera)". You should see yourself.
-          4. Take the photo of your empty room, stepping out of the picture while it counts down:
-
-             \`\`\`
-             .\\vanishcam background capture
-             \`\`\`
-
-          5. Make the gesture, or run \`.\\vanishcam disappear\` and \`.\\vanishcam reappear\`. To learn a gesture, \`.\\vanishcam overlay on\` shows what VanishCam sees and what it is waiting for.
+          4. Make the gesture, or run \`.\\vanishcam disappear\` and \`.\\vanishcam reappear\`. Nothing has to be photographed first: VanishCam learns your room by itself while the picture runs. What is right behind you it has never seen, so there it guesses until you lean or step aside once.
+          5. To learn a gesture, \`.\\vanishcam overlay on\` shows what VanishCam sees and what it is waiting for.
 
           **Still early.** The gestures and the vanishing are tested with a simulated hand and a photo of a person. How they do with real hands in a real room is what this build is for finding out. If something is off, \`.\\vanishcam status\`, \`.\\vanishcam doctor\` and \`.\\vanishcam logs\` say what it saw.
 

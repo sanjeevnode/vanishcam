@@ -59,27 +59,7 @@ Got more than one webcam?
   .\vanishcam webcam 2          uses the second one
 
 
-3. Take the photo of your empty room
-------------------------------------
-
-When you vanish, a photo of the room without you takes your place. Take it
-once, with the webcam where it will stay:
-
-  .\vanishcam background capture
-
-You get five seconds to step out of the picture. If you are still in it,
-VanishCam waits for you to leave. Take the photo again whenever the webcam
-moves or the light changes a lot; `vanishcam status` says "needs recapture"
-when the room no longer looks like the photo.
-
-  .\vanishcam background capture --delay 10     more time to get out
-  .\vanishcam background capture --anyway       take it even if VanishCam
-                                                thinks someone is in it: it
-                                                can mistake a coat on a chair
-  .\vanishcam background clear                  throw the photo away
-
-
-4. Vanish
+3. Vanish
 ---------
 
 With an app showing the VanishCam camera: raise your index and middle
@@ -92,8 +72,44 @@ It can also be done from the terminal, gestures or not:
   .\vanishcam reappear
   .\vanishcam toggle            whichever applies
 
-It looks best when you sit still in front of the place you were in the photo,
-and nothing behind you has moved since.
+Nothing has to be photographed first. The camera keeps running, and the
+room around you stays live. Only the place your body covers is filled in,
+because a webcam cannot see through you.
+
+VanishCam learns your room by itself for that, from wherever you are not,
+while the picture runs. It takes a second or two to begin with.
+
+The part of the room right behind where you have been sitting all along is
+the one part it has never seen, so there it guesses: a soft blur of the
+colours around it. On a plain wall you cannot tell. On a bookshelf you can.
+To give it the real thing, lean well aside or step out of the picture for
+two seconds, once. `vanishcam status` says how much of the room it knows.
+
+
+4. The room
+-----------
+
+  .\vanishcam background status     how much of the room is known
+
+What it learns is kept in memory only. After a restart it learns the room
+again. If the webcam is moved, it notices within a second or so and starts
+over.
+
+If you would rather give it the whole room at once, take a photo of it
+empty. The photo is kept for next time:
+
+  .\vanishcam background capture
+
+You get five seconds to step out of the picture. If you are still in it,
+VanishCam waits for you to leave.
+
+  .\vanishcam background capture --delay 10     more time to get out
+  .\vanishcam background capture --anyway       take it even if VanishCam
+                                                thinks someone is in it: it
+                                                can mistake a coat on a chair
+  .\vanishcam background clear                  forget the room and throw
+                                                the photo away
+  .\vanishcam set learn_room off                use only a photo you took
 
 
 5. Gestures
@@ -203,7 +219,8 @@ What it keeps
 -------------
 
   %LOCALAPPDATA%\VanishCam\settings.toml      your settings
-  %LOCALAPPDATA%\VanishCam\background.bin     the photo of your empty room
+  %LOCALAPPDATA%\VanishCam\background.bin     the photo of your empty room,
+                                              if you took one
   %LOCALAPPDATA%\VanishCam\logs               its log
 
 VanishCam makes no network connections. Nothing leaves your PC.

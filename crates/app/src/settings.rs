@@ -29,6 +29,9 @@ pub struct Settings {
     pub gestures_on: bool,
     /// How long a pose has to be held, in seconds.
     pub hold: f32,
+    /// Whether the room is learned as the camera runs, so that no photo of
+    /// it has to be taken first.
+    pub learn_room: bool,
     /// Whether what the tracker sees is drawn onto the picture.
     pub overlay: bool,
     /// Whether the dashboard, the overview page in the browser, is on.
@@ -55,6 +58,7 @@ impl Default for Settings {
             gesture: GestureKind::Forehead.name().to_string(),
             gestures_on: true,
             hold: 0.4,
+            learn_room: true,
             overlay: false,
             dashboard: false,
             dashboard_port: DASHBOARD_PORT,
@@ -84,6 +88,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry { name: "direction", help: "which way the specks drift: up, down, left or right" },
     Entry { name: "grow", help: "pixels the mask stays solid past your outline, 0 to 60" },
     Entry { name: "soften", help: "pixels of fade beyond that, 4 to 40" },
+    Entry { name: "learn_room", help: "learn the room as the camera runs, so no photo of it is needed: on or off" },
     Entry { name: "overlay", help: "draw what the tracker sees onto the picture: on or off" },
     Entry { name: "dashboard", help: "the overview page in your browser: on or off" },
     Entry { name: "dashboard_port", help: "the port the dashboard answers on, 1024 to 65535" },
@@ -184,6 +189,7 @@ impl Settings {
             "gesture" => self.gesture.clone(),
             "gestures_on" => on_off(self.gestures_on).to_string(),
             "hold" => self.hold.to_string(),
+            "learn_room" => on_off(self.learn_room).to_string(),
             "overlay" => on_off(self.overlay).to_string(),
             "dashboard" => on_off(self.dashboard).to_string(),
             "dashboard_port" => self.dashboard_port.to_string(),
@@ -229,6 +235,7 @@ impl Settings {
                     .parse()
                     .map_err(|_| number("a number of seconds"))?
             }
+            "learn_room" => changed.learn_room = switch(value)?,
             "overlay" => changed.overlay = switch(value)?,
             "dashboard" => changed.dashboard = switch(value)?,
             "dashboard_port" => {
@@ -260,6 +267,7 @@ impl Settings {
             duration: self.duration,
             particles: self.particles,
             direction: Direction::parse(&self.direction).unwrap_or(Direction::Up),
+            learn: self.learn_room,
         }
     }
 
@@ -316,6 +324,7 @@ mod tests {
             ("gestures_on", "maybe"),
             ("hold", "9"),
             ("overlay", "2"),
+            ("learn_room", "later"),
             ("dashboard", "perhaps"),
             ("dashboard_port", "80"),
             ("dashboard_port", "99999"),

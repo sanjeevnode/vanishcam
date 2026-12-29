@@ -64,7 +64,7 @@ pub enum Refused {
     Busy,
     /// Already in the state that was asked for.
     AlreadyThere,
-    /// There is no saved background to show in the person's place.
+    /// Not enough of the room is known to show in the person's place.
     NoBackground,
 }
 
@@ -73,7 +73,7 @@ impl Refused {
         match self {
             Refused::Busy => "a transition is still playing",
             Refused::AlreadyThere => "that is how things already are",
-            Refused::NoBackground => "there is no saved background yet; run `vanishcam background capture` and step out of the picture",
+            Refused::NoBackground => "VanishCam has not seen enough of your room yet. It learns the room while the picture runs, so open the camera in an app for a couple of seconds and try again",
         }
     }
 }

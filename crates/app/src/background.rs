@@ -71,6 +71,8 @@ impl Core {
             visibility: live.visibility,
             person: live.person,
             background: live.background,
+            room_seen: live.room_seen,
+            learn_room: live.learn_room,
             capture: live.capture,
             capture_seconds: live.capture_seconds,
             capture_problem: live.capture_problem,
