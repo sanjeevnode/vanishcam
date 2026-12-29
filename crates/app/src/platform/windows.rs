@@ -1136,9 +1136,10 @@ impl Watcher {
             }
             if Instant::now() > deadline {
                 bail!(
-                    "waited {seconds} s for {what}. You: {}, background: {}, capture: {}, picture: {}, bright: {:.3}, problem: {:?}",
+                    "waited {seconds} s for {what}. You: {}, room: {} with {:.0}% known, capture: {}, picture: {}, bright: {:.3}, problem: {:?}",
                     status.visibility,
                     status.background,
+                    status.room_seen * 100.0,
                     status.capture,
                     status.picture,
                     bright_share(&self.frame),
@@ -1308,6 +1309,65 @@ unsafe fn run_end_to_end(person: &str, empty_room: &str) -> anyhow::Result<()> {
             "  Speed         {:.1} frames per second, {:.0} ms a frame",
             status.fps, status.frame_ms
         );
+
+        // And with no photo at all. The room is forgotten, the person has
+        // been in the picture all along, and they still vanish: into the
+        // room as learned around them, with a guess for what is behind.
+        request(Request::ClearBackground)?;
+        let status = watcher.watch_until(
+            20,
+            "the room to be learned around the person",
+            |status, _| {
+                status.background != "none" && status.room_seen > 0.5 && status.room_seen < 0.97
+            },
+        )?;
+        println!(
+            "  No photo      {:.0}% of the room learned around the person; room {}",
+            status.room_seen * 100.0,
+            status.background
+        );
+        request(Request::Trigger(String::from("disappear")))?;
+        watcher.watch_until(
+            10,
+            "the person to vanish into the learned room",
+            |status, _| status.visibility == "invisible",
+        )?;
+        watcher.watch(10)?;
+        let gone = bright_share(&watcher.frame);
+        println!(
+            "  Disappear     with what is behind them guessed: {:.2}% of the picture is bright afterwards",
+            gone * 100.0
+        );
+        if gone > before * 0.05 {
+            bail!(
+                "with no photo the person is still showing: {:.1}% bright, was {:.1}%",
+                gone * 100.0,
+                before * 100.0
+            );
+        }
+        // Still hidden, they step out. The whole room is then known.
+        request(Request::UseSource(empty_room.to_string()))?;
+        let status = watcher.watch_until(20, "the whole room to be learned", |status, _| {
+            status.room_seen > 0.995
+        })?;
+        println!(
+            "  Stepped out   {:.0}% of the room is known; room {}",
+            status.room_seen * 100.0,
+            status.background
+        );
+        request(Request::UseSource(person.to_string()))?;
+        watcher.watch(20)?;
+        let hidden = bright_share(&watcher.frame);
+        if hidden > before * 0.05 {
+            bail!(
+                "back in the picture and still meant to be hidden, the person shows: {:.1}% bright",
+                hidden * 100.0
+            );
+        }
+        request(Request::Trigger(String::from("reappear")))?;
+        watcher.watch_until(10, "the person to come back", |status, _| {
+            status.visibility == "visible"
+        })?;
         Ok(())
     }
 }

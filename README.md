@@ -11,7 +11,8 @@ VanishCam is a small Windows 11 program that sits between your webcam and your m
 | | |
 |---|---|
 | `vanishcam start` | Starts the background program. The camera appears in camera lists as "VanishCam (Windows Virtual Camera)" and shows your webcam. The first time, and after an update, it adds the camera to Windows, which asks for administrator permission once |
-| `vanishcam background capture` | Takes the photo of your empty room that takes your place when you vanish. Counts down so you can step out, and waits if you are still in the picture |
+| The room | Nothing has to be photographed. VanishCam learns your room by itself while the picture runs, from wherever you are not, and fills the place your body covers from that. What it has never seen, right behind where you have sat all along, it guesses from the colours around, until you lean or step aside once |
+| `vanishcam background capture`, `status`, `clear` | Optional. A photo of the room empty makes all of it known at once and is kept for next time. `status` says how much of the room is known |
 | The gesture | With an app showing the camera: two fingers to your forehead, held for a moment. You dissolve; the same gesture brings you back |
 | `vanishcam disappear`, `reappear`, `toggle` | The same from the terminal, gestures or not |
 | `vanishcam gestures`, `gesture use <name>`, `gesture on`, `off` | Five gestures to choose from: `forehead`, `wipe`, `poof`, `circle`, `snap`. One is in use at a time |
@@ -30,7 +31,7 @@ VanishCam is a small Windows 11 program that sits between your webcam and your m
 | `vanishcam stop` | Stops it. The camera goes from camera lists |
 | `vanishcam camera install`, `uninstall` | Adds, updates or removes the camera by hand. `start` adds it by itself when needed |
 
-The webcam is only switched on while something needs it: an app using the camera, the dashboard's preview, or the photo of the room being taken. If there is no picture to show, the camera shows a card that says why. While you are hidden, it never shows anything that could show you: if the webcam drops out, it shows the empty room.
+The camera keeps running while you are gone: the room around your outline stays live, and only the place your body covers is filled in. The webcam is only switched on while something needs it: an app using the camera, the dashboard's preview, or the photo of the room being taken. If there is no picture to show, the camera shows a card that says why. While you are hidden, it never shows anything that could show you: if the webcam drops out, it shows the empty room.
 
 ## Download
 

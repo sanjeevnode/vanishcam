@@ -77,6 +77,11 @@ pub struct Status {
     pub person: f32,
     /// "none", "good", "drifting" or "needs recapture".
     pub background: String,
+    /// The share of the room that has been seen without you in front of it,
+    /// 0 to 1. The rest is filled with a guess.
+    pub room_seen: f32,
+    /// True when the room is learned as the camera runs.
+    pub learn_room: bool,
     /// "idle", "counting down", "waiting for an empty room", "collecting",
     /// "done" or "failed".
     pub capture: String,

@@ -52,6 +52,8 @@ pub struct Live {
     pub visibility: String,
     pub person: f32,
     pub background: String,
+    pub room_seen: f32,
+    pub learn_room: bool,
     pub capture: String,
     pub capture_seconds: f32,
     pub capture_problem: Option<String>,
@@ -433,6 +435,9 @@ impl Pipeline {
                     Err(Refused::AlreadyThere) => {
                         Ok(format!("You are already {}.", engine.visibility().name()))
                     }
+                    Err(Refused::NoBackground) if !self.settings.learn_room => Err(String::from(
+                        "not done: there is no photo of the room. Run `vanishcam background capture`, or let VanishCam learn the room by itself with `vanishcam set learn_room on`",
+                    )),
                     Err(refused) => Err(format!("not done: {}", refused.explain())),
                 }
             }
@@ -455,7 +460,11 @@ impl Pipeline {
                     }
                 }
                 log!("saved background cleared");
-                Ok(String::from("The saved background is gone."))
+                Ok(String::from(if self.settings.learn_room {
+                    "The room is forgotten, and the photo of it is gone. VanishCam learns it again while the picture runs."
+                } else {
+                    "The photo of the room is gone."
+                }))
             }
             Command::SettingsChanged => {
                 let settings = Settings::load().map_err(|error| format!("{error:#}"))?;
@@ -736,7 +745,7 @@ impl Pipeline {
                     refused.explain()
                 );
                 let why = match refused {
-                    Refused::NoBackground => "seen, but there is no saved background yet",
+                    Refused::NoBackground => "seen, but not enough of the room is known yet",
                     _ => "seen, but a transition was playing",
                 };
                 self.gesture_refused = Some((why, Instant::now()));
@@ -921,6 +930,11 @@ impl Pipeline {
             0.0
         };
         live.background = health.name().to_string();
+        live.room_seen = self
+            .engine
+            .as_ref()
+            .map_or(0.0, |engine| engine.background().seen());
+        live.learn_room = self.settings.learn_room;
         live.capture = capture_name.to_string();
         live.capture_seconds = capture_seconds;
         live.capture_problem = capture_problem;

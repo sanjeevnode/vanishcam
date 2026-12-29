@@ -57,6 +57,9 @@ pub struct Settings {
     pub particles: usize,
     /// Which way the specks drift.
     pub direction: Direction,
+    /// Whether the room is learned as the camera runs, so that no photo of it
+    /// has to be taken first.
+    pub learn: bool,
 }
 
 impl Default for Settings {
@@ -67,6 +70,7 @@ impl Default for Settings {
             duration: 1.2,
             particles: 30_000,
             direction: Direction::Up,
+            learn: true,
         }
     }
 }
@@ -106,6 +110,9 @@ pub struct FrameReport {
     /// How much of the picture the person covers, 0 to 1.
     pub person: f32,
     pub health: Health,
+    /// The share of the room that has been seen without the person in front
+    /// of it, 0 to 1. The rest is filled with a guess.
+    pub seen: f32,
     pub capture: CaptureProgress,
     /// True in the frame a capture finished, so the caller can save it.
     pub background_changed: bool,
@@ -150,11 +157,13 @@ impl Engine {
         settings: Settings,
     ) -> Result<Engine, vanishcam_mediapipe::Error> {
         let mediapipe = MediaPipe::load(&files.library)?;
+        let mut background = Background::default();
+        background.set_learning(settings.learn);
         Ok(Engine {
             segmenter: mediapipe.segmenter(&files.segmenter)?,
             model_mask: Vec::with_capacity(W * H),
             mask: MaskMaker::default(),
-            background: Background::default(),
+            background,
             visibility: Visibility::Visible,
             settings,
             capture: None,
@@ -168,6 +177,7 @@ impl Engine {
     }
 
     pub fn set_settings(&mut self, settings: Settings) {
+        self.background.set_learning(settings.learn);
         self.settings = settings;
     }
 
@@ -186,8 +196,7 @@ impl Engine {
 
     /// Asks for a change of visibility.
     pub fn trigger(&mut self, trigger: Trigger) -> Result<(), Refused> {
-        self.visibility
-            .trigger(trigger, self.background.has_plate())
+        self.visibility.trigger(trigger, self.background.ready())
     }
 
     /// Finishes a playing transition at once. Used when no app is watching,
@@ -272,6 +281,13 @@ impl Engine {
 
         let background_changed = self.step_capture(live, now_ms);
         self.background.update(live, &self.mask.alpha);
+        if outlined {
+            // Remember the room wherever the person is not.
+            self.background.learn(live, &self.mask.alpha);
+        } else {
+            // With no outline, the person would be taken for the room.
+            self.background.distrust();
+        }
         self.visibility.advance(elapsed, self.settings.duration);
 
         let effect = Dissolve {
@@ -292,6 +308,7 @@ impl Engine {
             visibility: self.visibility,
             person: self.mask.coverage,
             health: self.background.health(),
+            seen: self.background.seen(),
             capture: self.capture_progress.clone(),
             background_changed,
             safe_to_show: outlined || self.visibility == Visibility::Visible,

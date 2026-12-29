@@ -169,6 +169,115 @@ fn a_person_vanishes_and_comes_back() {
 }
 
 #[test]
+fn with_no_photo_taken_a_person_who_never_left_still_vanishes() {
+    let (with_person, empty_room) = scenes();
+    let mut engine = engine();
+    let mut out = vec![0u8; RGB_BYTES];
+    let mut clock = 0i64;
+
+    // They sit down and the camera starts. Nothing is photographed. For the
+    // first moments nothing of the room is known, and vanishing is refused.
+    let report = run(&mut engine, &with_person, &mut clock, &mut out, 10);
+    assert_eq!(report.seen, 0.0);
+    assert_eq!(
+        engine.trigger(Trigger::Disappear),
+        Err(Refused::NoBackground)
+    );
+
+    // A second or two later the room around them has been learned.
+    let report = run(&mut engine, &with_person, &mut clock, &mut out, 45);
+    assert!(
+        (0.5..0.95).contains(&report.seen),
+        "the room around the person should be known: {}",
+        report.seen
+    );
+    assert_eq!(
+        report.health,
+        Health::Good,
+        "error {}",
+        engine.background().error()
+    );
+    assert_eq!(out, with_person, "while visible the picture is untouched");
+    let before = bright(&out);
+
+    // They vanish. What was behind them has never been seen, so it is a
+    // guess made from the wall around them: on a plain wall, the wall.
+    assert_eq!(engine.trigger(Trigger::Disappear), Ok(()));
+    let report = run(&mut engine, &with_person, &mut clock, &mut out, 60);
+    assert_eq!(report.visibility, Visibility::Invisible);
+    let gone = bright(&out);
+    assert!(
+        gone < before * 0.02,
+        "the person should be gone: {gone} of {before} is still bright"
+    );
+    let difference: u64 = out
+        .iter()
+        .zip(&empty_room)
+        .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64)
+        .sum();
+    let average = difference as f32 / RGB_BYTES as f32;
+    println!("guessed room, average difference from the real empty room: {average:.2}");
+    assert!(
+        average < 6.0,
+        "the guess should look like the empty room: {average}"
+    );
+
+    // Still hidden, they get up and walk out. The room is now seen whole.
+    let report = run(&mut engine, &empty_room, &mut clock, &mut out, 60);
+    assert!(report.seen > 0.999, "{}", report.seen);
+    assert_eq!(report.visibility, Visibility::Invisible);
+
+    // Back in the chair and back in the picture: exactly as the webcam has it.
+    run(&mut engine, &with_person, &mut clock, &mut out, 10);
+    assert_eq!(engine.trigger(Trigger::Reappear), Ok(()));
+    let report = run(&mut engine, &with_person, &mut clock, &mut out, 50);
+    assert_eq!(report.visibility, Visibility::Visible);
+    assert_eq!(out, with_person);
+    // And sitting there has not put them into the room.
+    assert!(report.seen > 0.999);
+    assert_eq!(engine.trigger(Trigger::Disappear), Ok(()));
+    run(&mut engine, &with_person, &mut clock, &mut out, 60);
+    let difference: u64 = out
+        .iter()
+        .zip(&empty_room)
+        .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64)
+        .sum();
+    let average = difference as f32 / RGB_BYTES as f32;
+    println!("learned room, average difference from the real empty room: {average:.2}");
+    assert!(
+        average < 2.0,
+        "with the room seen, the person should be gone without a trace: {average}"
+    );
+}
+
+#[test]
+fn with_learning_off_a_photo_is_needed() {
+    let (with_person, _) = scenes();
+    let files = VisionFiles::in_folder(&vendor());
+    let mut engine = Engine::new(
+        &files,
+        Settings {
+            learn: false,
+            ..Settings::default()
+        },
+    )
+    .expect("the engine should start");
+    let mut out = vec![0u8; RGB_BYTES];
+    let mut clock = 0i64;
+    let report = run(&mut engine, &with_person, &mut clock, &mut out, 60);
+    assert_eq!(report.seen, 0.0);
+    assert_eq!(
+        engine.trigger(Trigger::Disappear),
+        Err(Refused::NoBackground)
+    );
+    // Switched on while running, it starts learning.
+    engine.set_settings(Settings::default());
+    let report = run(&mut engine, &with_person, &mut clock, &mut out, 60);
+    assert!(report.seen > 0.5);
+    assert_eq!(engine.trigger(Trigger::Disappear), Ok(()));
+}
+
+#[test]
 fn a_capture_waits_for_the_person_to_leave_and_gives_up_in_the_end() {
     let (with_person, _) = scenes();
     let mut engine = engine();
@@ -209,27 +318,43 @@ fn a_capture_waits_for_the_person_to_leave_and_gives_up_in_the_end() {
 #[test]
 fn one_frame_is_fast_enough() {
     let (with_person, empty_room) = scenes();
-    let mut engine = engine();
-    let mut out = vec![0u8; RGB_BYTES];
-    let mut clock = 0i64;
-    engine.start_capture(clock, 0.0, false);
-    run(&mut engine, &empty_room, &mut clock, &mut out, 40);
-    run(&mut engine, &with_person, &mut clock, &mut out, 5);
-    engine.trigger(Trigger::Disappear).unwrap();
+    let files = VisionFiles::in_folder(&vendor());
+    // Once with the room being learned as it goes, and once without, to see
+    // what the learning costs.
+    for learn in [true, false] {
+        let mut engine = Engine::new(
+            &files,
+            Settings {
+                learn,
+                ..Settings::default()
+            },
+        )
+        .expect("the engine should start");
+        let mut out = vec![0u8; RGB_BYTES];
+        let mut clock = 0i64;
+        engine.start_capture(clock, 0.0, false);
+        run(&mut engine, &empty_room, &mut clock, &mut out, 40);
+        run(&mut engine, &with_person, &mut clock, &mut out, 5);
+        let started = std::time::Instant::now();
+        run(&mut engine, &with_person, &mut clock, &mut out, 30);
+        let visible = started.elapsed().as_secs_f32() * 1000.0 / 30.0;
+        engine.trigger(Trigger::Disappear).unwrap();
 
-    // Time the transition, the most expensive stretch, then the invisible state.
-    let started = std::time::Instant::now();
-    run(&mut engine, &with_person, &mut clock, &mut out, 30);
-    let transition = started.elapsed().as_secs_f32() * 1000.0 / 30.0;
-    run(&mut engine, &with_person, &mut clock, &mut out, 20);
-    let started = std::time::Instant::now();
-    run(&mut engine, &with_person, &mut clock, &mut out, 30);
-    let invisible = started.elapsed().as_secs_f32() * 1000.0 / 30.0;
-    println!(
-        "per frame: {transition:.1} ms during the transition, {invisible:.1} ms while invisible"
-    );
-    // Generous: this also runs unoptimised and on busy build machines.
-    assert!(transition < 400.0 && invisible < 400.0);
+        // The transition is the most expensive stretch.
+        let started = std::time::Instant::now();
+        run(&mut engine, &with_person, &mut clock, &mut out, 30);
+        let transition = started.elapsed().as_secs_f32() * 1000.0 / 30.0;
+        run(&mut engine, &with_person, &mut clock, &mut out, 20);
+        let started = std::time::Instant::now();
+        run(&mut engine, &with_person, &mut clock, &mut out, 30);
+        let invisible = started.elapsed().as_secs_f32() * 1000.0 / 30.0;
+        println!(
+            "per frame, learning {}: {visible:.1} ms visible, {transition:.1} ms during the transition, {invisible:.1} ms while invisible",
+            if learn { "on" } else { "off" }
+        );
+        // Generous: this also runs unoptimised and on busy build machines.
+        assert!(visible < 400.0 && transition < 400.0 && invisible < 400.0);
+    }
 }
 
 /// Writes pictures of a transition to the folder named by
