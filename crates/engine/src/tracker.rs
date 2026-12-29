@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use vanishcam_mediapipe::{Face, Hand, MediaPipe, Point};
 
@@ -42,6 +42,10 @@ pub struct Tracking {
     pub rate: f32,
     /// Milliseconds one frame of tracking takes.
     pub frame_ms: f32,
+    /// The time of the frame this was seen in, as given to
+    /// [`Tracker::submit`]. Tracking takes a while, so by the time it is
+    /// known the picture may have moved on a frame or two.
+    pub time_ms: i64,
 }
 
 /// Where a recording has got to.
@@ -82,6 +86,8 @@ struct Shared {
     job: Mutex<Job>,
     wake: Condvar,
     results: Mutex<Results>,
+    /// Told each time a frame has been looked at.
+    looked: Condvar,
 }
 
 pub struct Tracker {
@@ -111,6 +117,7 @@ impl Tracker {
             }),
             wake: Condvar::new(),
             results: Mutex::new(Results::default()),
+            looked: Condvar::new(),
         });
         let thread = {
             let (shared, files) = (Arc::clone(&shared), files.clone());
@@ -119,6 +126,9 @@ impl Tracker {
                 .spawn(move || {
                     if let Err(problem) = run(&shared, &files) {
                         lock(&shared.results).problem = Some(problem);
+                        // Nobody should go on waiting for a tracker that
+                        // has stopped.
+                        shared.looked.notify_all();
                     }
                 })?
         };
@@ -153,6 +163,25 @@ impl Tracker {
 
     pub fn tracking(&self) -> Tracking {
         lock(&self.shared.results).tracking.clone()
+    }
+
+    /// What was seen in the frame handed over with `time_ms`, waiting up to
+    /// `patience` for the tracker to get through it.
+    ///
+    /// The overlay uses this, so that what it draws is from the very frame
+    /// it is drawn on: without the wait the drawing trails a frame or two
+    /// behind the hand. If the tracker does not get there in time, what it
+    /// saw last comes back instead; [`Tracking::time_ms`] tells which.
+    pub fn tracking_of(&self, time_ms: i64, patience: Duration) -> Tracking {
+        let results = lock(&self.shared.results);
+        let (results, _) = self
+            .shared
+            .looked
+            .wait_timeout_while(results, patience, |results| {
+                results.tracking.time_ms < time_ms && results.problem.is_none()
+            })
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        results.tracking.clone()
     }
 
     /// Why tracking is not running, if it is not.
@@ -347,8 +376,11 @@ fn run(shared: &Shared, files: &VisionFiles) -> Result<(), String> {
             let mut results = lock(&shared.results);
             results.tracking = Tracking {
                 note: "gestures are switched off",
+                time_ms,
                 ..Tracking::default()
             };
+            drop(results);
+            shared.looked.notify_all();
             continue;
         }
 
@@ -438,10 +470,13 @@ fn run(shared: &Shared, files: &VisionFiles) -> Result<(), String> {
             progress: reading.progress,
             rate,
             frame_ms,
+            time_ms,
         };
         if let Some(recording) = finished {
             results.recording = recording;
         }
+        drop(results);
+        shared.looked.notify_all();
     }
 }
 

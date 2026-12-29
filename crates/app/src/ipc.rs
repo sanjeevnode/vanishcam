@@ -111,7 +111,12 @@ pub struct Status {
     pub hands: u32,
     /// Frames of tracking a second.
     pub tracking_rate: f32,
+    /// Milliseconds the tracker takes over one frame.
+    pub tracking_ms: f32,
     pub overlay: bool,
+    /// How far behind the picture the overlay is drawn, in milliseconds.
+    /// Near nothing when the tracker keeps up with the picture.
+    pub overlay_behind_ms: f32,
     /// "idle", "running", "done" or "failed".
     pub recording: String,
     /// Seconds left while running; the file when done; the reason when failed.
@@ -224,6 +229,19 @@ pub fn answer(stream: Stream, handler: impl FnOnce(Request) -> Response) -> io::
 }
 
 impl Status {
+    /// Whether the overlay's drawing is on the frame it was measured from,
+    /// in words.
+    pub fn overlay_words(&self) -> String {
+        if self.overlay_behind_ms < 10.0 {
+            String::from("drawn on the same frame it was measured from")
+        } else {
+            format!(
+                "drawn about {:.0} ms behind the picture: tracking takes {:.0} ms a frame on this PC, too long to wait for",
+                self.overlay_behind_ms, self.tracking_ms
+            )
+        }
+    }
+
     /// The delay VanishCam adds between the webcam and the app, in words.
     pub fn delay_words(&self) -> String {
         let work = self.delay_work_ms;

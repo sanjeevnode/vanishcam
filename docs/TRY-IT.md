@@ -137,6 +137,13 @@ camera sees the overlay too, so switch it off before a real call:
 
   .\vanishcam overlay off
 
+While the overlay is on, each frame waits until your hand has been found in
+it, so the drawing sits on your hand and does not trail behind it. That holds
+the picture back by a few thousandths of a second. `vanishcam status` says
+whether your PC keeps up: "Overlay on, drawn on the same frame it was
+measured from". On a PC too slow for that, the drawing follows a little
+behind, and the line says by how much.
+
 A gesture counts once. Take your hand away before making it again. If poses
 fire too easily or not easily enough, change how long they must be held:
 

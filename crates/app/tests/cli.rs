@@ -438,6 +438,23 @@ fn a_recording_holds_tracked_points_and_no_picture() {
         "numbers only: {} bytes",
         recorded.len()
     );
+
+    // With the overlay on, each frame waits for the tracker to look at it,
+    // so what is drawn is of that very frame and does not trail behind the
+    // hand. A slow machine may need a moment to settle.
+    sandbox.ok(&["overlay", "on"]);
+    let mut status = String::new();
+    for _ in 0..10 {
+        sandbox.ok(&["record", &file_name, "--seconds", "2"]);
+        status = sandbox.ok(&["status"]);
+        if status.contains("drawn on the same frame it was measured from") {
+            break;
+        }
+    }
+    assert!(
+        status.contains("Overlay       on, drawn on the same frame it was measured from"),
+        "{status}"
+    );
     assert!(sandbox
         .fails(&["record", &file_name, "--seconds", "999"])
         .contains("between 1 and 120"));
