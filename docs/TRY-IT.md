@@ -118,6 +118,9 @@ VanishCam waits for you to leave.
 There are five to choose from. One is in use at a time, and it both hides you
 and brings you back.
 
+The `gestures` folder has a picture of each. Double-click one to open it in
+your browser.
+
   .\vanishcam gestures              lists them and says how each is done
   .\vanishcam gesture use wipe      forehead, wipe, poof, circle or snap
   .\vanishcam gesture off           stop looking for gestures
