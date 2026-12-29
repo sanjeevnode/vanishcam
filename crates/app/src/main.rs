@@ -448,7 +448,7 @@ fn print_status(status: &Status) {
         );
     } else if status.tracking_rate > 0.0 {
         println!(
-            "  Gesture       {}: {} ({} hand(s) in the picture, tracked {:.0} times a second)",
+            "  Gesture       {}: {} ({} hand(s) in the picture, tracked {:.0} times a second, {:.0} ms each)",
             status.gesture,
             if status.gesture_note.is_empty() {
                 "ready"
@@ -456,7 +456,8 @@ fn print_status(status: &Status) {
                 &status.gesture_note
             },
             status.hands,
-            status.tracking_rate
+            status.tracking_rate,
+            status.tracking_ms
         );
     } else {
         println!(

@@ -71,6 +71,8 @@ pub struct Live {
     pub gesture_progress: f32,
     pub hands: u32,
     pub tracking_rate: f32,
+    /// Milliseconds the tracker takes over one frame.
+    pub tracking_ms: f32,
     pub overlay: bool,
     /// How far behind the picture the overlay is drawn, in milliseconds.
     pub overlay_behind_ms: f32,
@@ -1035,6 +1037,7 @@ impl Pipeline {
         live.gesture_progress = self.tracking.progress;
         live.hands = self.tracking.hands.len() as u32;
         live.tracking_rate = self.tracking.rate;
+        live.tracking_ms = self.tracking.frame_ms;
         live.overlay = self.settings.overlay;
         live.overlay_behind_ms = if self.settings.overlay {
             self.overlay_behind_ms

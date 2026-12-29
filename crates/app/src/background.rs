@@ -87,6 +87,7 @@ impl Core {
             gesture_progress: live.gesture_progress,
             hands: live.hands,
             tracking_rate: live.tracking_rate,
+            tracking_ms: live.tracking_ms,
             overlay: live.overlay,
             overlay_behind_ms: live.overlay_behind_ms,
             recording: live.recording,

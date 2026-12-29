@@ -111,6 +111,8 @@ pub struct Status {
     pub hands: u32,
     /// Frames of tracking a second.
     pub tracking_rate: f32,
+    /// Milliseconds the tracker takes over one frame.
+    pub tracking_ms: f32,
     pub overlay: bool,
     /// How far behind the picture the overlay is drawn, in milliseconds.
     /// Near nothing when the tracker keeps up with the picture.
@@ -234,8 +236,8 @@ impl Status {
             String::from("drawn on the same frame it was measured from")
         } else {
             format!(
-                "drawn about {:.0} ms behind the picture: tracking takes too long on this PC to wait for",
-                self.overlay_behind_ms
+                "drawn about {:.0} ms behind the picture: tracking takes {:.0} ms a frame on this PC, too long to wait for",
+                self.overlay_behind_ms, self.tracking_ms
             )
         }
     }

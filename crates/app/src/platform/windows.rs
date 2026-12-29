@@ -1232,8 +1232,20 @@ unsafe fn run_end_to_end(person: &str, empty_room: &str) -> anyhow::Result<()> {
                 && status.gesture_note.contains("finger")
         })?;
         println!(
-            "  Tracking      {} hands, {:.0} times a second; the {} gesture says: {}",
-            status.hands, status.tracking_rate, status.gesture, status.gesture_note
+            "  Tracking      {} hands, {:.0} times a second, {:.0} ms each; the {} gesture says: {}",
+            status.hands,
+            status.tracking_rate,
+            status.tracking_ms,
+            status.gesture,
+            status.gesture_note
+        );
+        // The speed at this moment, to set beside the speed with the overlay
+        // on a few seconds from now. The machine's own speed moves from
+        // minute to minute, so only figures taken together compare.
+        println!(
+            "  Speed         {:.1} frames per second without the overlay, {}",
+            status.fps,
+            status.delay_words()
         );
 
         // The overlay writes along the bottom of the picture. It must appear
@@ -1253,15 +1265,18 @@ unsafe fn run_end_to_end(person: &str, empty_room: &str) -> anyhow::Result<()> {
         let overlaid = words_in_strip(&watcher.frame);
         // With the overlay on, a frame waits for the tracker, so that the
         // drawing is of that very frame. It must be, and the picture must
-        // keep its speed.
+        // keep its speed. A second and a half first, for the figures to
+        // settle.
+        watcher.watch(45)?;
         let with_overlay =
             watcher.watch_until(15, "the overlay to be drawn in step", |status, _| {
                 status.overlay && status.tracking_rate > 0.0 && status.overlay_behind_ms < 10.0
             })?;
         println!(
-            "  Overlay       {}; {:.1} frames per second with it on, {}",
+            "  Overlay       {}; {:.1} frames per second with it on, tracking {:.0} ms each, {}",
             with_overlay.overlay_words(),
             with_overlay.fps,
+            with_overlay.tracking_ms,
             with_overlay.delay_words()
         );
         settings.set("overlay", "off")?;
