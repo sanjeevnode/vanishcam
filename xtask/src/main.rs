@@ -274,6 +274,17 @@ fn dist() -> Result<()> {
     fs::copy(root.join("docs").join("TRY-IT.md"), out.join("README.txt"))?;
     fs::copy(root.join("THIRD-PARTY.md"), out.join("THIRD-PARTY.txt"))?;
 
+    // A picture of each gesture, to open in a browser.
+    fs::create_dir_all(out.join("gestures"))?;
+    for gesture in ["forehead", "wipe", "poof", "circle", "snap"] {
+        let name = format!("{gesture}.svg");
+        fs::copy(
+            root.join("docs").join("gestures").join(&name),
+            out.join("gestures").join(&name),
+        )
+        .with_context(|| format!("docs/gestures/{name} is missing"))?;
+    }
+
     // The vision library and its models, where `vanishcam.exe` looks for
     // them, with the licence they come under.
     let vendor = root.join("vendor");

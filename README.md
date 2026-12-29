@@ -6,6 +6,78 @@ VanishCam is a small Windows 11 program that sits between your webcam and your m
 
 **Status: early.** Everything below is built, and tested end to end on Linux and on a Windows build machine, where a photo of a person stands in for the webcam and vanishes from the real camera. It has not yet been tried with a real webcam and a real person: the gestures are tested against a simulated hand and one real photo, and have yet to be tuned on real people in real rooms.
 
+## Getting started
+
+You need Windows 11 and a webcam, with camera access switched on in Settings, Privacy & security, Camera.
+
+1. **Download** the newest zip from [Releases](https://github.com/sanjeevnode/vanishcam/releases/latest) and unzip it. Keep all the files and folders together. Each release lists the SHA-256 of its zip.
+2. **Start it.** Open a terminal in the unzipped folder and run `.\vanishcam start`. The first start adds the camera to Windows, and Windows asks for administrator permission once. The program is not signed yet, so Windows may also warn about an unknown publisher: choose **More info**, then **Run anyway**. Ticking **Unblock** in the zip's Properties before unzipping avoids that warning.
+3. **Choose the camera** called "VanishCam (Windows Virtual Camera)" in your app: Meet, Zoom, Teams, the Windows Camera app. You should see yourself, as with your webcam.
+4. **Vanish.** Touch two fingers to your forehead and hold for a moment. You dissolve, and the room stays. The same gesture brings you back. From the terminal, `.\vanishcam disappear` and `.\vanishcam reappear` do the same.
+5. **Stop** when you are done: `.\vanishcam stop`. The camera goes from camera lists.
+
+Good to know:
+
+- **Nothing has to be photographed first.** VanishCam learns your room by itself while the picture runs, which takes a second or two.
+- **If the place where you were looks blurry,** lean well aside or step out of the picture for two seconds, once. What is right behind you is the one part of the room it has never seen, so it guesses there until it has.
+- **To learn a gesture,** run `.\vanishcam overlay on` and watch the camera's picture: it shows your hand as VanishCam sees it and says in words what it is waiting for. Everyone who sees your camera sees this too, so `.\vanishcam overlay off` before a real call.
+- **If something is not right,** `.\vanishcam doctor` says what is missing, and `.\vanishcam status` says what it is doing.
+
+The zip has the same steps in more detail in `README.txt`, and the pictures below in its `gestures` folder.
+
+## The gestures
+
+Five to choose from. One is in use at a time, and the same one hides you and brings you back. Either hand works. A gesture counts once: take your hand away before making it again.
+
+<img src="docs/gestures/forehead.svg" width="300" align="left" alt="Two fingers touching the forehead">
+
+**Forehead touch** · `forehead` · the one in use unless you change it
+
+Raise your index and middle fingers and curl the other two. Touch the fingertips to your forehead and hold for a moment.
+
+<br clear="left">
+
+<img src="docs/gestures/wipe.svg" width="300" align="left" alt="An open hand sweeping across in front of the face">
+
+**Face wipe** · `wipe`
+
+Hold an open hand beside your face, level with it. Sweep it across in front of your face to the other side, in under a second. Either direction.
+
+<br clear="left">
+
+<img src="docs/gestures/poof.svg" width="300" align="left" alt="A fist beside the head, then the same hand open">
+
+**Poof** · `poof`
+
+Hold a closed fist up beside your head for a moment. Then spring all your fingers open at once, without moving the hand away.
+
+<br clear="left">
+
+<img src="docs/gestures/circle.svg" width="300" align="left" alt="A pointing finger drawing a circle in the air">
+
+**Air circle** · `circle`
+
+Point with your index finger, the other fingers curled. Draw one full circle in the air, about the size of your face, in about a second. Either direction.
+
+<br clear="left">
+
+<img src="docs/gestures/snap.svg" width="300" align="left" alt="Thumb and middle finger pressed together, then snapped">
+
+**Snap** · `snap`
+
+Raise your hand and press your thumb and middle finger together for a moment. Then snap. It is seen, not heard: the microphone is never used.
+
+<br clear="left">
+
+```
+.\vanishcam gestures              lists them and shows which is in use
+.\vanishcam gesture use wipe      forehead, wipe, poof, circle or snap
+.\vanishcam gesture off           stop looking for gestures; the commands still work
+.\vanishcam set hold 0.6          how long the forehead touch must be held, in seconds
+```
+
+The gestures have been tested with a simulated hand, not yet tuned on real ones. If one fires when it should not, or will not fire, `.\vanishcam record trouble.jsonl` writes ten seconds of the tracked points of your hands and face to a file, as numbers with no picture, which is what is needed to fix it.
+
 ## What works now
 
 | | |
@@ -32,12 +104,6 @@ VanishCam is a small Windows 11 program that sits between your webcam and your m
 | `vanishcam camera install`, `uninstall` | Adds, updates or removes the camera by hand. `start` adds it by itself when needed |
 
 The camera keeps running while you are gone: the room around your outline stays live, and only the place your body covers is filled in. The webcam is only switched on while something needs it: an app using the camera, the dashboard's preview, or the photo of the room being taken. If there is no picture to show, the camera shows a card that says why. While you are hidden, it never shows anything that could show you: if the webcam drops out, it shows the empty room.
-
-## Download
-
-Get the newest zip from [Releases](https://github.com/sanjeevnode/vanishcam/releases/latest). Right-click it, choose Properties, tick **Unblock**, then unzip it and follow the `README.txt` inside. Each release lists the SHA-256 of its zip.
-
-You need Windows 11, with camera access switched on in Settings, Privacy & security, Camera.
 
 ## Versions
 
