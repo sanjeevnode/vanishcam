@@ -197,7 +197,9 @@ A window may flash for a moment at sign-in. If you move this folder, run
 Other commands
 --------------
 
-  .\vanishcam status            what it is doing, and how fast
+  .\vanishcam status            what it is doing, and how fast. With an app
+                                showing the camera, "Delay" is how many
+                                milliseconds VanishCam adds to the picture
   .\vanishcam selftest          checks the camera with a test card. Run it
                                 while no app is using the camera
   .\vanishcam logs              the end of the logs

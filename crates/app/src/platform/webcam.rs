@@ -23,6 +23,8 @@ const STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
 struct Slot {
     rgb: Vec<u8>,
+    /// When this frame arrived from the webcam.
+    taken: i64,
     /// Counts frames, so a reader can tell a new one from one it has seen.
     number: u64,
     /// Why reading stopped, once it has.
@@ -40,6 +42,8 @@ pub struct Webcam {
     thread: Option<std::thread::JoinHandle<()>>,
     name: String,
     seen: u64,
+    /// When the frame last given arrived from the webcam.
+    taken: i64,
 }
 
 /// Starts Media Foundation for the calling thread, and stops it when dropped.
@@ -157,11 +161,14 @@ unsafe fn open(wanted: &str, include_ours: bool) -> anyhow::Result<Reader> {
 
         let source: IMFMediaSource = device.ActivateObject().map_err(|e| in_use_or(&name, e))?;
         let mut options = None;
-        MFCreateAttributes(&mut options, 1)?;
+        MFCreateAttributes(&mut options, 2)?;
         let options = options.context("no attribute store")?;
         // Lets the reader convert whatever the webcam sends (often compressed)
         // into plain pixels for us.
         options.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        // And tells it that this is live: hand each picture on as it comes,
+        // do not hold any back to smooth things out.
+        options.SetUINT32(&MF_LOW_LATENCY, 1)?;
         let reader = MFCreateSourceReaderFromMediaSource(&source, &options)
             .map_err(|e| in_use_or(&name, e))?;
 
@@ -296,8 +303,9 @@ fn in_use_or(name: &str, error: windows::core::Error) -> anyhow::Error {
     }
 }
 
-/// Reads one frame into `out`. `Ok(false)` when the webcam had none ready.
-unsafe fn read(reader: &mut Reader, out: &mut [u8]) -> anyhow::Result<bool> {
+/// Reads one frame into `out` and says when it arrived. `Ok(None)` when the
+/// webcam had none ready.
+unsafe fn read(reader: &mut Reader, out: &mut [u8]) -> anyhow::Result<Option<i64>> {
     unsafe {
         let mut flags = 0u32;
         let mut sample = None;
@@ -323,8 +331,10 @@ unsafe fn read(reader: &mut Reader, out: &mut [u8]) -> anyhow::Result<bool> {
             );
         }
         let Some(sample) = sample else {
-            return Ok(false);
+            return Ok(None);
         };
+        // From here on, time spent is delay that VanishCam adds.
+        let taken = vanishcam_camera_link::clock::now();
         let buffer = sample.ConvertToContiguousBuffer()?;
         let (width, height) = (reader.width, reader.height);
 
@@ -376,7 +386,7 @@ unsafe fn read(reader: &mut Reader, out: &mut [u8]) -> anyhow::Result<bool> {
             }
             buffer.Unlock()?;
         }
-        Ok(true)
+        Ok(Some(taken))
     }
 }
 
@@ -402,14 +412,15 @@ fn capture(
         let mut outcome = Ok(());
         while !shared.stop.load(Ordering::SeqCst) {
             match unsafe { read(&mut reader, &mut frame) } {
-                Ok(true) => {
+                Ok(Some(taken)) => {
                     let mut slot = shared.slot.lock().unwrap_or_else(|p| p.into_inner());
                     std::mem::swap(&mut slot.rgb, &mut frame);
+                    slot.taken = taken;
                     slot.number += 1;
                     drop(slot);
                     shared.arrived.notify_all();
                 }
-                Ok(false) => {}
+                Ok(None) => {}
                 Err(error) => {
                     outcome = Err(error);
                     break;
@@ -440,6 +451,7 @@ impl Webcam {
         let shared = Arc::new(Shared {
             slot: Mutex::new(Slot {
                 rgb: vec![0u8; RGB_BYTES],
+                taken: 0,
                 number: 0,
                 error: None,
             }),
@@ -459,6 +471,7 @@ impl Webcam {
                 thread: Some(thread),
                 name,
                 seen: 0,
+                taken: 0,
             }),
             Ok(Err(error)) => {
                 let _ = thread.join();
@@ -489,8 +502,13 @@ impl FrameSource for Webcam {
             return Ok(false);
         }
         self.seen = slot.number;
+        self.taken = slot.taken;
         out.copy_from_slice(&slot.rgb);
         Ok(true)
+    }
+
+    fn taken_at(&self) -> i64 {
+        self.taken
     }
 
     fn name(&self) -> String {

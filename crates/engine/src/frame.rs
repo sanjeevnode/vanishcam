@@ -85,9 +85,61 @@ pub fn fit_rgb_into(out: &mut [u8], rgb: &[u8], src_w: usize, src_h: usize) {
     });
 }
 
+/// Half the picture's width and height.
+pub const HALF_W: usize = W / 2;
+pub const HALF_H: usize = H / 2;
+
+/// Makes a half-size copy of a picture, each pixel the average of a square
+/// of four.
+pub fn halve(rgb: &[u8], out: &mut [u8]) {
+    assert_eq!(rgb.len(), RGB_BYTES, "rgb has the wrong size");
+    assert_eq!(out.len(), HALF_W * HALF_H * 3, "out has the wrong size");
+    for (y, row) in out
+        .as_chunks_mut::<{ HALF_W * 3 }>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let upper = &rgb[y * 2 * W * 3..][..W * 3];
+        let lower = &rgb[(y * 2 + 1) * W * 3..][..W * 3];
+        for ((px, above), below) in row
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(upper.as_chunks::<6>().0)
+            .zip(lower.as_chunks::<6>().0)
+        {
+            for c in 0..3 {
+                px[c] = ((above[c] as u16
+                    + above[c + 3] as u16
+                    + below[c] as u16
+                    + below[c + 3] as u16
+                    + 2)
+                    / 4) as u8;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_halved_picture_averages_squares_of_four() {
+        let mut rgb = vec![0u8; RGB_BYTES];
+        // One square of four: 10, 20, 30 and 40 in red.
+        for (x, y, red) in [(6, 4, 10u8), (7, 4, 20), (6, 5, 30), (7, 5, 40)] {
+            rgb[(y * W + x) * 3] = red;
+        }
+        rgb[(H - 1) * W * 3 + (W - 1) * 3 + 2] = 255;
+        let mut half = vec![9u8; HALF_W * HALF_H * 3];
+        halve(&rgb, &mut half);
+        assert_eq!(&half[(2 * HALF_W + 3) * 3..][..3], [25, 0, 0]);
+        assert_eq!(&half[(2 * HALF_W + 4) * 3..][..3], [0, 0, 0]);
+        // The last pixel: one of four is fully blue.
+        assert_eq!(half[half.len() - 1], 64);
+    }
 
     #[test]
     fn wide_pictures_fill_the_frame() {

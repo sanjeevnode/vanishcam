@@ -78,6 +78,8 @@ impl Core {
             capture_problem: live.capture_problem,
             fps: live.fps,
             frame_ms: live.frame_ms,
+            delay_work_ms: live.delay_work_ms,
+            delay_wait_ms: live.delay_wait_ms,
             problem: live.problem,
             gesture: live.gesture,
             gestures_on: live.gestures_on,

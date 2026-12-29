@@ -491,6 +491,7 @@ fn print_status(status: &Status) {
             "  Speed         {:.1} frames per second, {:.0} ms a frame",
             status.fps, status.frame_ms
         );
+        println!("  Delay         {}", status.delay_words());
     }
     println!(
         "  Frames        {} sent, {} shown",

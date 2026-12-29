@@ -90,7 +90,7 @@ The gestures have been tested with a simulated hand, not yet tuned on real ones.
 | `vanishcam gestures`, `gesture use <name>`, `gesture on`, `off` | Five gestures to choose from: `forehead`, `wipe`, `poof`, `circle`, `snap`. One is in use at a time |
 | `vanishcam overlay on`, `off` | Draws what VanishCam sees onto the picture: the hand, the place on the face the gesture uses, and in words what it is waiting for. For learning and tuning a gesture |
 | `vanishcam record <file>` | Writes the tracked points of your hands and face to a file, as numbers with no picture, to work out why a gesture misbehaves |
-| `vanishcam status` | What it is doing: the webcam, whether an app is using the camera, whether you are showing, how well the photo still fits the room, and the speed |
+| `vanishcam status` | What it is doing: the webcam, whether an app is using the camera, whether you are showing, how much of the room is known, the speed, and how much delay VanishCam adds to the picture |
 | `vanishcam webcams`, `webcam <number or name>` | Lists the webcams and chooses one |
 | `vanishcam get`, `set <name> <value>` | Settings: how long a pose is held, how long the dissolve takes, how many specks, which way they drift, how far the mask reaches past your outline |
 | `vanishcam dashboard on`, `off`, `open` | An overview page in your browser: the live preview, the status, and the gesture picker. Off by default. Only this PC can open it, with the link the command gives; it can change nothing but the gesture |
