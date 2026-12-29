@@ -182,6 +182,7 @@ mod tests {
             progress: 0.5,
             rate: 29.0,
             frame_ms: 20.0,
+            time_ms: 0,
         };
         draw(&mut rgb, &tracking, GestureKind::Forehead);
         let count = |colour: [u8; 3]| {
@@ -232,6 +233,7 @@ mod tests {
             progress: 0.6,
             rate: 29.0,
             frame_ms: 20.0,
+            time_ms: 0,
         };
         draw(&mut rgb, &tracking, GestureKind::Forehead);
         image::RgbImage::from_raw(W as u32, H as u32, rgb)

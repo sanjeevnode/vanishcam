@@ -88,7 +88,7 @@ The gestures have been tested with a simulated hand, not yet tuned on real ones.
 | The gesture | With an app showing the camera: two fingers to your forehead, held for a moment. You dissolve; the same gesture brings you back |
 | `vanishcam disappear`, `reappear`, `toggle` | The same from the terminal, gestures or not |
 | `vanishcam gestures`, `gesture use <name>`, `gesture on`, `off` | Five gestures to choose from: `forehead`, `wipe`, `poof`, `circle`, `snap`. One is in use at a time |
-| `vanishcam overlay on`, `off` | Draws what VanishCam sees onto the picture: the hand, the place on the face the gesture uses, and in words what it is waiting for. For learning and tuning a gesture |
+| `vanishcam overlay on`, `off` | Draws what VanishCam sees onto the picture: the hand, the place on the face the gesture uses, and in words what it is waiting for. For learning and tuning a gesture. Each frame waits for the hand to be found in it, so the drawing sits on your hand and does not trail behind it |
 | `vanishcam record <file>` | Writes the tracked points of your hands and face to a file, as numbers with no picture, to work out why a gesture misbehaves |
 | `vanishcam status` | What it is doing: the webcam, whether an app is using the camera, whether you are showing, how much of the room is known, the speed, and how much delay VanishCam adds to the picture |
 | `vanishcam webcams`, `webcam <number or name>` | Lists the webcams and chooses one |

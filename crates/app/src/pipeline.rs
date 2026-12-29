@@ -72,6 +72,8 @@ pub struct Live {
     pub hands: u32,
     pub tracking_rate: f32,
     pub overlay: bool,
+    /// How far behind the picture the overlay is drawn, in milliseconds.
+    pub overlay_behind_ms: f32,
     pub recording: String,
     pub recording_note: String,
 }
@@ -237,6 +239,16 @@ impl Wanted {
 const RETRY_SOURCE: Duration = Duration::from_secs(2);
 /// A webcam that sends nothing for this long is treated as gone.
 const QUIET_FOR: Duration = Duration::from_secs(3);
+/// With the overlay on, a frame is held back until the tracker has looked
+/// at it, so that the drawing sits on the hand it was measured from. This is
+/// the longest a frame is held, counted from when it came in: long enough
+/// for a tracker slower than the picture, short enough to keep 25 frames a
+/// second.
+const OVERLAY_PATIENCE: Duration = Duration::from_millis(40);
+/// A tracker that needs longer than this for a frame, in milliseconds, would
+/// make every frame wait the full time and still not be done. Then the
+/// overlay goes back to drawing what was seen last, a little behind.
+const OVERLAY_TOO_SLOW: f32 = 36.0;
 
 struct Pipeline {
     stop: Arc<AtomicBool>,
@@ -259,6 +271,11 @@ struct Pipeline {
     tracker: Option<Tracker>,
     /// What the tracker last saw, kept for the overlay and `status`.
     tracking: Tracking,
+    /// The time of the frame in hand, if the tracker was given it.
+    tracked_frame: Option<i64>,
+    /// How far behind the picture the overlay is drawn, in milliseconds,
+    /// smoothed. Nothing when the tracker keeps up.
+    overlay_behind_ms: f32,
     /// Why the last gesture could not be acted on, and when. Shown for a few
     /// seconds, so the person who made it sees why nothing happened.
     gesture_refused: Option<(&'static str, Instant)>,
@@ -323,6 +340,8 @@ impl Pipeline {
             engine_problem: None,
             tracker: None,
             tracking: Tracking::default(),
+            tracked_frame: None,
+            overlay_behind_ms: 0.0,
             gesture_refused: None,
             wanted: Wanted::parse(&std::env::var("VANISHCAM_SOURCE").unwrap_or_default()),
             source: None,
@@ -673,6 +692,7 @@ impl Pipeline {
                 self.person = report.person;
                 if report.safe_to_show {
                     if self.settings.overlay && self.tracker.is_some() {
+                        self.tracking_for_overlay(now_ms, began);
                         overlay::draw(
                             &mut self.out_rgb,
                             &self.tracking,
@@ -736,13 +756,21 @@ impl Pipeline {
 
     /// Hands the frame to the tracker, and acts on a gesture it has seen.
     fn follow_gesture(&mut self, now_ms: i64, capturing: bool, recording: bool) {
+        self.tracked_frame = None;
         let (Some(tracker), Some(engine)) = (&self.tracker, &mut self.engine) else {
             return;
         };
         if !self.settings.gestures_on && !recording {
+            // Nothing is being tracked. Say so, and leave no hand from
+            // earlier standing on the overlay.
+            self.tracking = Tracking {
+                note: "gestures are switched off",
+                ..Tracking::default()
+            };
             return;
         }
         tracker.submit(&self.live_rgb, now_ms, engine.visibility().in_transition());
+        self.tracked_frame = Some(now_ms);
         self.tracking = tracker.tracking();
         let made = tracker.take_toggles();
         // While the photo of the room is being taken, a gesture means nothing.
@@ -771,6 +799,35 @@ impl Pipeline {
                 self.gesture_refused = Some((why, Instant::now()));
             }
         }
+    }
+
+    /// Brings `self.tracking` up to the frame about to be drawn on.
+    ///
+    /// The tracker works beside the picture and takes about as long as the
+    /// picture does. Drawn without waiting, the overlay shows where the hand
+    /// was a frame or two ago, and trails behind it. So with the overlay on,
+    /// the frame waits a moment for its own tracking. The overlay is a tool
+    /// for tuning a gesture; a few milliseconds are a fair price for it
+    /// being right.
+    fn tracking_for_overlay(&mut self, now_ms: i64, began: Instant) {
+        let (Some(tracker), Some(frame)) = (&self.tracker, self.tracked_frame) else {
+            self.overlay_behind_ms = 0.0;
+            return;
+        };
+        // Wait for this frame's tracking, but not before the tracker has
+        // looked at its first frame, since its models take a second to
+        // load, and not when it is too slow to make it. Without waiting this
+        // still takes the newest there is, which is newer than what was
+        // known when the frame came in.
+        let started = self.tracking.time_ms > 0;
+        let patience = if frame == now_ms && started && self.tracking.frame_ms <= OVERLAY_TOO_SLOW {
+            OVERLAY_PATIENCE.saturating_sub(began.elapsed())
+        } else {
+            Duration::ZERO
+        };
+        self.tracking = tracker.tracking_of(now_ms, patience);
+        let behind = (now_ms - self.tracking.time_ms).clamp(0, 1000) as f32;
+        self.overlay_behind_ms += 0.05 * (behind - self.overlay_behind_ms);
     }
 
     fn keep_link_open(&mut self) {
@@ -979,6 +1036,11 @@ impl Pipeline {
         live.hands = self.tracking.hands.len() as u32;
         live.tracking_rate = self.tracking.rate;
         live.overlay = self.settings.overlay;
+        live.overlay_behind_ms = if self.settings.overlay {
+            self.overlay_behind_ms
+        } else {
+            0.0
+        };
         live.recording = recording.to_string();
         live.recording_note = recording_note;
     }

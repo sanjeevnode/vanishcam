@@ -1251,6 +1251,19 @@ unsafe fn run_end_to_end(person: &str, empty_room: &str) -> anyhow::Result<()> {
         request(Request::SettingsChanged)?;
         watcher.watch(20)?;
         let overlaid = words_in_strip(&watcher.frame);
+        // With the overlay on, a frame waits for the tracker, so that the
+        // drawing is of that very frame. It must be, and the picture must
+        // keep its speed.
+        let with_overlay =
+            watcher.watch_until(15, "the overlay to be drawn in step", |status, _| {
+                status.overlay && status.tracking_rate > 0.0 && status.overlay_behind_ms < 10.0
+            })?;
+        println!(
+            "  Overlay       {}; {:.1} frames per second with it on, {}",
+            with_overlay.overlay_words(),
+            with_overlay.fps,
+            with_overlay.delay_words()
+        );
         settings.set("overlay", "off")?;
         settings.save()?;
         request(Request::SettingsChanged)?;

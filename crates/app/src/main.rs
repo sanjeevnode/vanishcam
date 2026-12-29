@@ -465,7 +465,10 @@ fn print_status(status: &Status) {
         );
     }
     if status.overlay {
-        println!("  Overlay       on: others see it too. `vanishcam overlay off` removes it");
+        println!(
+            "  Overlay       on, {}. Others see it too; `vanishcam overlay off` removes it",
+            status.overlay_words()
+        );
     }
     if status.recording == "running" {
         println!("  Recording     {} s left", status.recording_note);

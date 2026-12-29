@@ -88,6 +88,7 @@ impl Core {
             hands: live.hands,
             tracking_rate: live.tracking_rate,
             overlay: live.overlay,
+            overlay_behind_ms: live.overlay_behind_ms,
             recording: live.recording,
             recording_note: live.recording_note,
             dashboard_port: *lock(&self.dashboard_port),
